@@ -7,7 +7,7 @@ import { Button, Field, Select, Toggle } from "./ui";
  * Impressão DESTE aparelho (cada computador tem a própria impressora e papel; o celular não imprime sozinho):
  * largura do papel, se este aparelho imprime os pedidos novos sozinho e um cupom de teste pra conferir o tamanho.
  */
-export function PrintDeviceSettings({ tenant }: { tenant: PrintTenant | null }) {
+export function PrintDeviceSettings({ tenant, storeAutoPrint }: { tenant: PrintTenant | null; storeAutoPrint: boolean }) {
   const [width, setWidth] = useState<PaperWidthMm>(getPaperWidthMm);
   const [autoDevice, setAutoDevice] = useState(isAutoPrintDevice);
   const [testing, setTesting] = useState(false);
@@ -25,6 +25,11 @@ export function PrintDeviceSettings({ tenant }: { tenant: PrintTenant | null }) 
   return (
     <div className="space-y-3 rounded-xl border border-surface-200 p-3 dark:border-surface-700">
       <p className="text-xs font-semibold uppercase tracking-wide text-surface-400">Impressão neste aparelho</p>
+      {!storeAutoPrint && (
+        <p className="rounded-xl bg-amber-500/10 px-3 py-2 text-xs font-medium text-amber-700 dark:text-amber-400">
+          ⚠️ A chave "Imprimir pedidos automaticamente" (logo acima) está DESLIGADA: nenhum pedido novo é impresso sozinho, em nenhum aparelho. Ligue ela.
+        </p>
+      )}
       <Toggle
         checked={autoDevice}
         onChange={(v) => {

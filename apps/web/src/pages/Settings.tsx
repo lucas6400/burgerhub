@@ -615,7 +615,7 @@ export function SettingsPage() {
               como "imprime sozinho" — mesmo se o pedido chegar com esta tela fechada: ele sai assim que o app abrir.
             </p>
             {isDesktopApp() && <DesktopPrinterField />}
-            <PrintDeviceSettings tenant={tenant} />
+            <PrintDeviceSettings tenant={tenant} storeAutoPrint={!!s.autoPrint} />
             <Field label="Avisar pedido novo por WhatsApp (sem impressora)">
               <Input
                 defaultValue={s.orderAlertPhone ?? ""}
