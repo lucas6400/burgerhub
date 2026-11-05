@@ -84,6 +84,11 @@ export interface DeliveryOrderSummary {
   addressNeighborhood?: string | null;
   addressCity?: string | null;
   addressComplement?: string | null;
+  /** Recado/referência de entrega que o cliente deu ("portão azul"). */
+  addressReference?: string | null;
+  paymentMethod?: string | null;
+  paymentStatus?: string | null;
+  changeForCents?: number | null;
   customer?: { name: string; phone: string } | null;
   /** false = geocodificação caiu pro nível de bairro (endereço por quadra) — pino pode estar impreciso. */
   deliveryLocationPrecise?: boolean;

@@ -8,14 +8,29 @@ export interface DispatchStop {
   point: RoutePoint | null;
 }
 
+/** Só os campos de endereço: serve pro pedido do painel e pro resumo que o app do entregador recebe. */
+export interface AddressParts {
+  addressStreet?: string | null;
+  addressNumber?: string | null;
+  addressNeighborhood?: string | null;
+}
+
+/** Só os campos de cobrança. */
+export interface CollectParts {
+  paymentStatus?: string | null;
+  paymentMethod?: string | null;
+  changeForCents?: number | null;
+  totalCents: number;
+}
+
 /** "Alameda 11, 5 — Quadra 503 Norte (aprox.)" — rua, número e quadra; sem nada disso o entregador segue o pino. */
-export function placeLabel(order: Order): string {
+export function placeLabel(order: AddressParts): string {
   const street = order.addressStreet ? `${order.addressStreet}${order.addressNumber ? `, ${order.addressNumber}` : ""}` : "";
   return [street, order.addressNeighborhood].filter(Boolean).join(" — ");
 }
 
 /** O que o entregador precisa levar/cobrar: já pago, ou valor + forma (com o troco a levar no dinheiro). */
-export function collectLine(order: Order): string {
+export function collectLine(order: CollectParts): string {
   const method = order.paymentMethod ? (PAYMENT_LABELS[order.paymentMethod] ?? order.paymentMethod) : null;
   if (order.paymentStatus === "PAID") return `✅ JÁ PAGO${method ? ` (${method})` : ""} — não cobrar`;
   const change = order.changeForCents ? ` — troco p/ ${brl(order.changeForCents)}, levar ${brl(Math.max(order.changeForCents - order.totalCents, 0))}` : "";

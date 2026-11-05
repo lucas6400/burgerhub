@@ -66,6 +66,11 @@ export const env = {
     // responder sem chamar ferramenta. Fixar o Sonnet em toda mensagem custa ≈6x por resposta.
     modelExecutor: process.env.ANTHROPIC_MODEL_EXECUTOR ?? "",
   },
+  // Google Maps Geocoding (opcional): descobre a QUADRA de um pino ("Q. 603 N") com o endereço oficial do Google, bem mais
+  // completo que o OpenStreetMap em Palmas. Sem GOOGLE_MAPS_API_KEY o sistema usa a tabela local de quadras.
+  google: {
+    mapsApiKey: process.env.GOOGLE_MAPS_API_KEY ?? "",
+  },
   // Transcrição de áudio do WhatsApp (Google Gemini). Sem GEMINI_API_KEY o bot só avisa que não ouve áudio.
   gemini: {
     apiKey: process.env.GEMINI_API_KEY ?? "",

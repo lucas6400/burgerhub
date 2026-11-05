@@ -1,6 +1,6 @@
 {
   "redirects": [
-    { "source": "/download", "destination": "/BurgerHub-Setup-0.3.0.exe", "permanent": false }
+    { "source": "/download", "destination": "/BurgerHub-Setup-0.4.0.exe", "permanent": false }
   ],
   "headers": [
     { "source": "/latest.yml", "headers": [{ "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }] },

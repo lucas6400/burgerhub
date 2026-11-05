@@ -19,6 +19,7 @@ import { maybeRunLateOrderSweep } from "./late-orders.service.js";
 import { audioTranscriptionEnabled, transcribeAudio } from "./gemini.service.js";
 import { customerJidFromKey } from "./phone.js";
 import { describeCatalogOrder } from "./catalog-cart.js";
+import { findMapLink, resolveMapLink } from "./map-links.js";
 import { computeBroadcastRecipients, sendBroadcastMessage } from "./broadcast.service.js";
 import { LABEL_STAGES, labelStatus, moveLead, stageFromSessionData, type LabelStage } from "./labels.service.js";
 
@@ -312,6 +313,7 @@ function catalogMessageText(message: NonNullable<NonNullable<WebhookBody["data"]
  * Conversas em que acabou de chegar uma mensagem "fromMe" que ainda não sabemos se é a equipe ou o eco do próprio sistema
  * (a classificação leva ECHO_WAIT_MS). Por instância: o bot, antes de enviar, espera esse marcador sair.
  */
+const MAP_URL_RE = /https?:\/\/[^\s<>"']+/i;
 const humanPending = new Map<string, number>();
 const HUMAN_PENDING_MAX_WAIT_MS = 5_000;
 
@@ -517,7 +519,7 @@ async function processWebhookMessage(instance: string, body: WebhookBody) {
     await handleLiveLocationMessage(tenantId, instance, phone, body.data?.pushName);
     return;
   }
-  const location =
+  let location =
     loc?.degreesLatitude != null && loc?.degreesLongitude != null
       ? { lat: loc.degreesLatitude, lng: loc.degreesLongitude }
       : undefined;
@@ -533,6 +535,20 @@ async function processWebhookMessage(instance: string, body: WebhookBody) {
   // Mensagem marcada ("responder" do WhatsApp): a citação vai junto — o "." só faz sentido com ela.
   const quotedLine = text.trim() && !image ? quotedReplyContext(body.data?.message?.extendedTextMessage?.contextInfo, phone) : "";
   if (quotedLine) text = `${quotedLine}\n${text}`;
+  // Cliente colou um LINK do Google Maps/Waze em vez de mandar a localização: link com coordenada vira o pino; link
+  // curto do Google (que só traz o endereço escrito) vira o endereço em texto pro bot usar — e a quadra sai dele.
+  if (!location && !image && text.trim() && findMapLink(text)) {
+    const resolved = await resolveMapLink(text).catch(() => null);
+    if (resolved?.point) {
+      location = resolved.point;
+      text = text.replace(MAP_URL_RE, "").trim();
+    } else if (resolved?.addressText) {
+      text = text.replace(
+        MAP_URL_RE,
+        `[Link do Google Maps enviado pelo cliente — endereço escrito: "${resolved.addressText}". O link NÃO traz o ponto exato: se ainda não chegou a 📍 localização fixa do WhatsApp, peça.]`,
+      );
+    }
+  }
   if (!text.trim() && !location && !image) {
     const order = body.data?.message?.orderMessage;
     if (order) {

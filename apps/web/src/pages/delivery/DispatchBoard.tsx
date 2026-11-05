@@ -413,6 +413,15 @@ export function DispatchBoardPage() {
           setRouteIds(new Set());
           load();
         }}
+        appDispatch={{
+          drivers: board.drivers,
+          // Só pedido já pronto tem entrega (aguardando entregador); é ela que vai pro app.
+          deliveryIdByOrderId: Object.fromEntries(board.awaitingDispatch.filter((d) => d.status === "AWAITING_DRIVER").map((d) => [d.order.id, d.id])),
+          onDone: () => {
+            setRouteIds(new Set());
+            load();
+          },
+        }}
       />
 
       <GroupAssignModal

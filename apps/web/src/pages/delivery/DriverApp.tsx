@@ -6,6 +6,7 @@ import { brl } from "../../lib/format";
 import { Button, Card, Toggle } from "../../components/ui";
 import { useAuth } from "../../stores/auth";
 import { homePathFor } from "../../lib/access";
+import { collectLine, placeLabel } from "../../lib/dispatch";
 import { DRIVER_STATUS_LABELS, type DeliveryOrderSummary, type DeliveryRow, type DriverRow, type DriverStatus } from "./types";
 
 const POLL_MS = 10_000;
@@ -360,10 +361,17 @@ export function DriverAppPage() {
                   <p className="text-sm font-semibold text-brand-600 dark:text-brand-400">{brl(d.order.totalCents)}</p>
                 </div>
                 <p className="text-sm font-medium">{d.order.customer?.name ?? "Cliente"}</p>
-                <p className="flex items-center gap-1 text-xs text-surface-500">
-                  <MapPin size={12} />
-                  {d.order.addressStreet}, {d.order.addressNumber} — {d.order.addressNeighborhood}
+                <p className="flex items-start gap-1 text-sm font-medium">
+                  <MapPin size={14} className="mt-0.5 shrink-0" />
+                  <span>{placeLabel(d.order) || "Só o pino do mapa — use o Waze ou o Maps abaixo"}</span>
                 </p>
+                {(d.order.addressComplement || d.order.addressReference) && (
+                  <p className="mt-0.5 pl-[18px] text-sm font-semibold text-amber-700 dark:text-amber-400">
+                    {[d.order.addressComplement, d.order.addressReference].filter(Boolean).join(" · ")}
+                  </p>
+                )}
+                {/* Quanto cobrar (e o troco a levar) — o entregador não tinha essa informação na tela. */}
+                <p className="mt-2 rounded-lg bg-surface-100 px-2.5 py-2 text-sm font-bold dark:bg-surface-800">{collectLine(d.order)}</p>
                 <p className={d.order.deliveryLocationPrecise === false ? "mb-3 mt-1.5" : "mb-3"}>
                   {d.order.deliveryLocationPrecise === false && (
                     <span className="flex items-center gap-1.5 rounded-lg bg-amber-500/10 px-2 py-1.5 text-xs font-medium text-amber-700 dark:text-amber-400">

@@ -7,6 +7,7 @@ import { env } from "../../config/env.js";
 import { AppError } from "../../middlewares/error.js";
 import { createOrder, quoteDelivery } from "../orders/orders.service.js";
 import { reverseGeocode } from "../orders/geocoding.js";
+import { quadraFromCustomerText, quadraFromText } from "../orders/quadras.js";
 import { onlinePaymentsAvailable, startPayment } from "../payments/payments.service.js";
 import { answerDeliveryAreaQuery, answerGeneralDeliveryQuestion, answerStoreAddressQuestion } from "./delivery-query.helper.js";
 import { allowAiConversationTurn } from "./ai-conversation-throttle.js";
@@ -100,6 +101,8 @@ interface OrderDraft {
   cart: DraftCartItem[];
   type?: "DELIVERY" | "PICKUP";
   address?: { street: string; number: string; neighborhood: string; city: string; lat?: number; lng?: number };
+  /** Quadra que o cliente ESCREVEU na conversa ("103 norte", "Quadra 305 Norte"): vale mais que o palpite do mapa. */
+  statedQuadra?: string;
   deliveryFeeCents?: number;
   deliveryDistanceKm?: number;
   paymentMethod?: string;
@@ -1157,7 +1160,14 @@ async function runFinalize(
     // Fora do horário: o pedido nasce AGENDADO (fica na aba Agendamentos até a hora de abrir ou até alguém liberar).
     scheduledFor: closedNow?.at ?? undefined,
     customer: { name: pushName || `Cliente ${phone.slice(-4)}`, phone },
-    address: draft.address ? { ...draft.address, reference: draft.deliveryRef } : undefined,
+    // A quadra que o cliente escreveu entra no lugar do palpite do mapa (e não repete se a própria rua já traz a quadra).
+    address: draft.address
+      ? {
+          ...draft.address,
+          neighborhood: draft.statedQuadra && !quadraFromText(draft.address.street) ? draft.statedQuadra : draft.address.neighborhood,
+          reference: draft.deliveryRef,
+        }
+      : undefined,
     // Item com marca de refri especial e/ou adicionais vira uma linha por "pacote" (a Coca e os adicionais somam
     // R$ no preço do item e aparecem no nome — "2 X Tudo + refrigerante 1L (Coca)", "X - Tudo (+ Bacon)" — pra
     // cozinha e pro ticket).
@@ -1308,6 +1318,9 @@ export async function handleAiConversation(
   const draft = data.draft;
   // Pino de localização que o rascunho tinha quando ESTA execução começou (ver adoptConcurrentLocation).
   const pinAtStart = pinKey(draft.address);
+  // Quadra escrita pelo cliente (ou dentro do endereço de um link de mapa que ele colou): guardada pro pedido.
+  const statedQuadra = quadraFromCustomerText(text);
+  if (statedQuadra) draft.statedQuadra = statedQuadra;
   // Cliente com pedido de ENTREGA em andamento que manda um pino novo (e não está montando outro pedido): é a
   // correção do endereço — grava no pedido e avisa a equipe, em vez de recomeçar o atendimento.
   if (location && draft.cart.length === 0) {

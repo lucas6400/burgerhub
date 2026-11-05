@@ -8,7 +8,41 @@
  * mantendo a mesma assinatura de `geocodeAddress`.
  */
 
-import { quadraLabelForPin } from "./quadras.js";
+import { env } from "../../config/env.js";
+import { quadraFromCustomerText, quadraFromText, quadraLabelForPin } from "./quadras.js";
+
+const GOOGLE_GEOCODE_URL = "https://maps.googleapis.com/maps/api/geocode/json";
+const GOOGLE_TIMEOUT_MS = 5_000;
+
+/**
+ * Quadra do pino pelo geocodificador reverso do Google ("Q. 603 N Alameda 21 - Plano Diretor Norte"): endereço oficial,
+ * então vale como exata (sem "aprox."). Vazio sem chave configurada, sem resposta ou sem quadra no endereço.
+ */
+async function googleQuadra(point: { lat: number; lng: number }): Promise<string> {
+  if (!env.google.mapsApiKey) return "";
+  try {
+    const url = `${GOOGLE_GEOCODE_URL}?latlng=${point.lat},${point.lng}&language=pt-BR&region=br&key=${env.google.mapsApiKey}`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(GOOGLE_TIMEOUT_MS) });
+    const body = (await res.json()) as {
+      status: string;
+      error_message?: string;
+      results?: { formatted_address: string; address_components: { long_name: string }[] }[];
+    };
+    if (body.status !== "OK") {
+      console.error("[geocode] Google respondeu:", body.status, body.error_message ?? "");
+      return "";
+    }
+    for (const result of body.results ?? []) {
+      for (const text of [result.formatted_address, ...result.address_components.map((c) => c.long_name)]) {
+        const quadra = quadraFromCustomerText(text);
+        if (quadra) return quadra;
+      }
+    }
+  } catch (err) {
+    console.error("[geocode] falha ao consultar o Google:", err);
+  }
+  return "";
+}
 
 export interface GeoPoint {
   lat: number;
@@ -112,8 +146,11 @@ export interface ReverseGeocodeResult {
  */
 export async function reverseGeocode(point: GeoPoint): Promise<ReverseGeocodeResult | null> {
   await throttle();
-  const localOnly = (): ReverseGeocodeResult | null => {
-    const quadra = quadraLabelForPin("", point);
+  // Quadra do Google (oficial, sem "aprox.") quando há chave; senão a deduzida da tabela local de ruas.
+  const quadraFor = async (street: string): Promise<string> =>
+    quadraFromText(street) ? "" : (await googleQuadra(point)) || quadraLabelForPin(street, point);
+  const localOnly = async (): Promise<ReverseGeocodeResult | null> => {
+    const quadra = await quadraFor("");
     return quadra ? { street: "", number: "", neighborhood: "", city: "", quadra } : null;
   };
   try {
@@ -132,7 +169,7 @@ export async function reverseGeocode(point: GeoPoint): Promise<ReverseGeocodeRes
       number: a.house_number ?? "",
       neighborhood: a.suburb ?? a.neighbourhood ?? a.city_district ?? "",
       city: a.city ?? a.town ?? a.municipality ?? a.village ?? "",
-      quadra: quadraLabelForPin(street, point),
+      quadra: await quadraFor(street),
     };
   } catch (err) {
     console.error("Falha de rede ao geocodificar reverso:", err);

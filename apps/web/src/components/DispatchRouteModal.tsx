@@ -5,6 +5,7 @@ import { brl, waLink } from "../lib/format";
 import { buildDispatchMessage, collectLine, placeLabel, type DispatchStop } from "../lib/dispatch";
 import { googleMapsRouteUrl, planRoute, type RoutePoint } from "../lib/route";
 import type { Order } from "../types";
+import type { DriverRow } from "../pages/delivery/types";
 import { Button, Input, Modal, Select } from "./ui";
 
 const COURIER_PHONE_KEY = "burgerhub.courierPhone";
@@ -38,6 +39,7 @@ export function DispatchRouteModal({
   orders,
   storeName,
   onMarkedOut,
+  appDispatch,
 }: {
   open: boolean;
   onClose: () => void;
@@ -45,6 +47,11 @@ export function DispatchRouteModal({
   storeName: string;
   /** Pedidos atualizados depois de "saiu para entrega" (cada um avisa o cliente no WhatsApp). */
   onMarkedOut: (updated: Order[]) => void;
+  /**
+   * Mandar a rota pro APP do entregador (aba Entregas): só pedidos já prontos têm entrega criada. O servidor atribui e
+   * ordena as paradas pelo caminho mais curto (2 a 4 entregas por rota).
+   */
+  appDispatch?: { drivers: DriverRow[]; deliveryIdByOrderId: Record<string, string>; onDone: () => void };
 }) {
   const [origin, setOrigin] = useState<StoreOrigin | null>(null);
   const [drivers, setDrivers] = useState<DriverOption[]>([]);
@@ -103,6 +110,33 @@ export function DispatchRouteModal({
       setTimeout(() => setCopied(false), 2000);
     } catch {
       setError("Não consegui copiar — selecione o texto e copie manualmente.");
+    }
+  }
+
+  const appDrivers = (appDispatch?.drivers ?? []).filter((d) => d.active && d.hasAccess);
+  const appDeliveryIds = orders.map((o) => appDispatch?.deliveryIdByOrderId[o.id]).filter((id): id is string => !!id);
+  const notReadyCount = orders.length - appDeliveryIds.length;
+  const [appDriverId, setAppDriverId] = useState("");
+  const [sendingToApp, setSendingToApp] = useState(false);
+
+  async function sendToApp() {
+    const driverId = appDriverId || appDrivers[0]?.id;
+    if (!driverId || appDeliveryIds.length === 0) return;
+    if (appDeliveryIds.length > 4) {
+      setError("O app aceita até 4 entregas por rota — desmarque alguma.");
+      return;
+    }
+    setSendingToApp(true);
+    setError("");
+    try {
+      if (appDeliveryIds.length === 1) await api.patch(`/deliveries/${appDeliveryIds[0]}/assign`, { driverId });
+      else await api.post("/deliveries/group-assign", { deliveryIds: appDeliveryIds, driverId });
+      appDispatch?.onDone();
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Não consegui mandar pro app do entregador");
+    } finally {
+      setSendingToApp(false);
     }
   }
 
@@ -170,6 +204,34 @@ export function DispatchRouteModal({
             </Button>
           )}
         </div>
+
+        {appDispatch && (
+          <div className="space-y-2 rounded-xl border border-surface-200 p-3 dark:border-surface-700">
+            <p className="text-sm font-semibold">📲 Mandar pro app do entregador</p>
+            {appDrivers.length === 0 ? (
+              <p className="text-xs text-surface-500">Nenhum entregador com acesso ao app. Cadastre em Entregadores e crie o acesso dele.</p>
+            ) : (
+              <>
+                <Select value={appDriverId || appDrivers[0].id} onChange={(e) => setAppDriverId(e.target.value)}>
+                  {appDrivers.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.name} ({d.currentOrdersCount}/{d.maxSimultaneousOrders} em andamento)
+                    </option>
+                  ))}
+                </Select>
+                <Button onClick={sendToApp} disabled={sendingToApp || appDeliveryIds.length === 0} className="w-full">
+                  {sendingToApp ? "Enviando..." : `Enviar ${appDeliveryIds.length || ""} ${appDeliveryIds.length === 1 ? "entrega" : "entregas"} pro app`}
+                </Button>
+              </>
+            )}
+            {notReadyCount > 0 && (
+              <p className="text-xs text-amber-600 dark:text-amber-400">
+                {notReadyCount} {notReadyCount === 1 ? "pedido ainda não está pronto" : "pedidos ainda não estão prontos"}: só pedido pronto vai pro app (marque "Pedido pronto" antes).
+              </p>
+            )}
+            <p className="text-xs text-surface-500">O app mostra a ordem das paradas, o endereço com a quadra, quanto cobrar e o Waze de cada uma.</p>
+          </div>
+        )}
 
         {readyOrders.length > 0 && (
           <Button variant="secondary" onClick={markOut} disabled={marking} className="w-full">
