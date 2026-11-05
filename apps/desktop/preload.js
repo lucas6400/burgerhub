@@ -8,6 +8,8 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("electronAPI", {
   isElectron: true,
   printSilently: (html, opts) => ipcRenderer.invoke("print-silent", html, opts),
+  getPrintMode: () => ipcRenderer.invoke("get-print-mode"),
+  setPrintMode: (mode) => ipcRenderer.invoke("set-print-mode", mode),
   getPrinters: () => ipcRenderer.invoke("get-printers"),
   getSelectedPrinter: () => ipcRenderer.invoke("get-selected-printer"),
   setSelectedPrinter: (name) => ipcRenderer.invoke("set-selected-printer", name),

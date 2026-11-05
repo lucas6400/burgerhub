@@ -1,6 +1,6 @@
 {
   "name": "@burgerhub/desktop",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "description": "App desktop do BurgerHub — carrega o painel normal e adiciona impressão nativa sem caixa de diálogo, bandeja do sistema e início automático com o Windows",
   "main": "main.js",
@@ -23,7 +23,8 @@
       "main.js",
       "preload.js",
       "store.js",
-      "tray-icon.js"
+      "tray-icon.js",
+      "raw-print.js"
     ],
     "win": {
       "target": "nsis",

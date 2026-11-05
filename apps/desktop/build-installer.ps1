@@ -15,7 +15,7 @@ $buildDir = "C:\bh-desktop-build"
 Write-Host "Copiando arquivos para $buildDir (fora do caminho acentuado)..."
 if (Test-Path $buildDir) { Remove-Item -Recurse -Force $buildDir }
 New-Item -ItemType Directory -Force -Path "$buildDir\build" | Out-Null
-Copy-Item "$srcDir\main.js", "$srcDir\preload.js", "$srcDir\store.js", "$srcDir\tray-icon.js", "$srcDir\package.json" -Destination $buildDir
+Copy-Item "$srcDir\main.js", "$srcDir\preload.js", "$srcDir\store.js", "$srcDir\tray-icon.js", "$srcDir\raw-print.js", "$srcDir\package.json" -Destination $buildDir
 Copy-Item "$srcDir\build\icon.ico" -Destination "$buildDir\build"
 
 Write-Host "Instalando dependencias..."

@@ -2,6 +2,7 @@ const { app, BrowserWindow, Tray, Menu, ipcMain, shell, nativeImage, Notificatio
 const { autoUpdater } = require("electron-updater");
 const path = require("path");
 const store = require("./store");
+const { printRaw } = require("./raw-print");
 const TRAY_ICON_DATA_URL = require("./tray-icon");
 
 const APP_URL = "https://burgerhub-web.vercel.app";
@@ -185,9 +186,18 @@ const PAINT_WAIT_MS = 400;
  * personalizado (versão 0.2.0) fez a térmica ignorar o cupom e soltar só ~1 cm de papel em branco. O cupom é montado
  * na largura do papel configurada no painel (58/80 mm), então só a largura do conteúdo é ajustada — por CSS.
  */
+// Como o cupom vai pra impressora: "windows" (driver do Windows, padrão) ou "raw" (direto, em comandos ESC/POS — pra
+// térmicas que imprimem só 1 cm em branco pelo driver, ver raw-print.js).
+ipcMain.handle("get-print-mode", () => (store.get("printMode", "windows") === "raw" ? "raw" : "windows"));
+ipcMain.handle("set-print-mode", (_event, mode) => {
+  store.set("printMode", mode === "raw" ? "raw" : "windows");
+  return true;
+});
+
 ipcMain.handle("print-silent", async (_event, html, opts) => {
   const widthMm = Number(opts?.widthMm) > 0 ? Number(opts.widthMm) : 80;
   const printerName = store.get("printerName", null);
+  if (store.get("printMode", "windows") === "raw") return printRaw(html, widthMm, printerName);
   // A janela escondida tem a largura do papel: o cupom é montado na mesma largura em que será impresso.
   const printWin = new BrowserWindow({ show: false, width: Math.ceil(widthMm * MM_TO_PX), height: 800, useContentSize: true, webPreferences: { sandbox: true } });
   try {

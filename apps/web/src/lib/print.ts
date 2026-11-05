@@ -7,6 +7,9 @@ interface ElectronBridge {
   isElectron: true;
   /** `opts.widthMm`: largura do papel (58/80) — versões antigas do app ignoram e imprimem no tamanho padrão da impressora. */
   printSilently(html: string, opts?: { widthMm: number }): Promise<{ success: boolean; reason?: string }>;
+  /** Só no app 0.4.0+: "windows" (driver do Windows, padrão) ou "raw" (direto na térmica, em comandos ESC/POS). */
+  getPrintMode?(): Promise<"windows" | "raw">;
+  setPrintMode?(mode: "windows" | "raw"): Promise<boolean>;
   getPrinters(): Promise<{ name: string; displayName: string; isDefault: boolean }[]>;
   getSelectedPrinter(): Promise<string | null>;
   setSelectedPrinter(name: string | null): Promise<boolean>;

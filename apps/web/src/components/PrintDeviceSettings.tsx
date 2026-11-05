@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Download, Printer } from "lucide-react";
 import { canOfferDesktopDownload, DESKTOP_APP_DOWNLOAD_URL, getPaperWidthMm, isAutoPrintDevice, isDesktopApp, printTestReceipt, setAutoPrintDevice, setPaperWidthMm, type PaperWidthMm, type PrintTenant } from "../lib/print";
 import { Button, Field, Select, Toggle } from "./ui";
@@ -12,6 +12,13 @@ export function PrintDeviceSettings({ tenant, storeAutoPrint }: { tenant: PrintT
   const [autoDevice, setAutoDevice] = useState(isAutoPrintDevice);
   const [testing, setTesting] = useState(false);
   const [result, setResult] = useState("");
+  // Modo de envio do app Windows (0.4.0+). Em outras versões/navegador o campo nem aparece.
+  const bridge = typeof window !== "undefined" ? window.electronAPI : undefined;
+  const canPickMode = !!bridge?.getPrintMode && !!bridge.setPrintMode;
+  const [mode, setMode] = useState<"windows" | "raw">("windows");
+  useEffect(() => {
+    bridge?.getPrintMode?.().then(setMode).catch(() => {});
+  }, [bridge]);
 
   async function test() {
     if (!tenant) return;
@@ -61,6 +68,24 @@ export function PrintDeviceSettings({ tenant, storeAutoPrint }: { tenant: PrintT
           <option value="58">58 mm (bobina estreita)</option>
         </Select>
       </Field>
+      {canPickMode && (
+        <Field label="Como enviar o cupom pra impressora">
+          <Select
+            value={mode}
+            onChange={(e) => {
+              const next = e.target.value === "raw" ? "raw" : "windows";
+              setMode(next);
+              void bridge?.setPrintMode?.(next);
+            }}
+          >
+            <option value="windows">Pelo Windows (padrão)</option>
+            <option value="raw">Direto na impressora térmica — use se sair só papel em branco</option>
+          </Select>
+          <p className="mt-0.5 text-xs text-surface-500">
+            O modo direto manda o cupom como imagem em comandos de térmica (ESC/POS), do mesmo jeito que iFood e 99Food. Troque, imprima o cupom de teste e deixe o que sair certo.
+          </p>
+        </Field>
+      )}
       <div className="flex flex-wrap items-center gap-3">
         <Button variant="secondary" size="sm" onClick={test} disabled={testing || !tenant}>
           <Printer size={14} /> {testing ? "Imprimindo..." : "Imprimir cupom de teste"}
