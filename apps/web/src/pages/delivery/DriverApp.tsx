@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { LogOut, MapPin, MessageCircle, Navigation, Phone, Send } from "lucide-react";
+import { LogOut, Map as MapIcon, MapPin, MessageCircle, Navigation, Phone } from "lucide-react";
 import { api, ApiError } from "../../lib/api";
-import { brl } from "../../lib/format";
+import { brl, waLink } from "../../lib/format";
 import { Button, Card, Toggle } from "../../components/ui";
 import { useAuth } from "../../stores/auth";
 import { homePathFor } from "../../lib/access";
@@ -41,6 +41,27 @@ function googleMapsUrl(lat: number, lng: number) {
   return `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`;
 }
 
+/** Primeira mensagem pro cliente: quem está chegando e qual pedido. */
+function whatsappGreeting(d: DeliveryRow) {
+  const first = d.order.customer?.name?.split(" ")[0];
+  return `Olá${first ? `, ${first}` : ""}! Sou o entregador do seu pedido #${d.order.number} e estou a caminho 🛵`;
+}
+
+/** Rota completa no Google Maps, da posição atual do celular até a última parada (sem origem = onde o entregador está). */
+function routeUrl(points: { lat: number; lng: number }[]) {
+  const last = points[points.length - 1];
+  const via = points.slice(0, -1).map((p) => `${p.lat},${p.lng}`).join("|");
+  return `https://www.google.com/maps/dir/?api=1&destination=${last.lat},${last.lng}${via ? `&waypoints=${encodeURIComponent(via)}` : ""}&travelmode=driving`;
+}
+
+/** Etapas que valem pra rota inteira de uma vez (loja): com 2+ pedidos no mesmo passo, um toque só avança todos. */
+const BATCH_LABELS: Partial<Record<DeliveryRow["status"], { label: (n: number) => string; next: string }>> = {
+  DRIVER_ASSIGNED: { label: (n) => `Aceitar a rota (${n} pedidos)`, next: "ACCEPT" },
+  HEADING_TO_STORE: { label: () => "Cheguei na loja", next: "WAITING_PICKUP" },
+  WAITING_PICKUP: { label: (n) => `Retirei os ${n} pedidos`, next: "PICKED_UP" },
+  PICKED_UP: { label: (n) => `Saí pra entregar os ${n} pedidos`, next: "OUT_FOR_DELIVERY" },
+};
+
 // Localização aproximada (geocodificador caiu no centro do bairro — comum nas
 // quadras de Palmas): abrir o pino levaria sempre ao mesmo ponto errado. O
 // Google/Waze entendem o texto do endereço por quadra muito melhor.
@@ -56,96 +77,6 @@ function googleMapsTextUrl(query: string) {
   return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(query)}`;
 }
 
-interface ChatMessage {
-  id: string;
-  sender: "CUSTOMER" | "DRIVER";
-  body: string;
-}
-
-/** Chat da entrega — cliente acompanha pelo link do pedido, entregador responde por aqui. */
-function DeliveryChat({ deliveryId }: { deliveryId: string }) {
-  const [messages, setMessages] = useState<ChatMessage[] | null>(null);
-  const [text, setText] = useState("");
-  const [sending, setSending] = useState(false);
-  const endRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    let stop = false;
-    function load() {
-      api
-        .get<ChatMessage[]>(`/driver/me/deliveries/${deliveryId}/messages`)
-        .then((list) => !stop && setMessages(list))
-        .catch(() => {});
-    }
-    load();
-    const interval = setInterval(load, 5000);
-    return () => {
-      stop = true;
-      clearInterval(interval);
-    };
-  }, [deliveryId]);
-
-  useEffect(() => {
-    endRef.current?.scrollIntoView({ block: "nearest" });
-  }, [messages]);
-
-  async function send() {
-    const body = text.trim();
-    if (!body || sending) return;
-    setSending(true);
-    setText("");
-    try {
-      const message = await api.post<ChatMessage>(`/driver/me/deliveries/${deliveryId}/messages`, { body });
-      setMessages((prev) => [...(prev ?? []), message]);
-    } catch {
-      setText(body);
-    } finally {
-      setSending(false);
-    }
-  }
-
-  return (
-    <div className="mt-3 rounded-xl border border-surface-200 dark:border-surface-700">
-      <div className="max-h-48 space-y-2 overflow-y-auto p-2.5">
-        {!messages || messages.length === 0 ? (
-          <p className="py-3 text-center text-xs text-surface-400">Nenhuma mensagem ainda.</p>
-        ) : (
-          messages.map((m) => (
-            <div key={m.id} className={`flex ${m.sender === "DRIVER" ? "justify-end" : "justify-start"}`}>
-              <p
-                className={`max-w-[80%] rounded-2xl px-3 py-1.5 text-sm ${
-                  m.sender === "DRIVER"
-                    ? "bg-brand-500 text-white"
-                    : "bg-surface-100 text-surface-700 dark:bg-surface-800 dark:text-surface-200"
-                }`}
-              >
-                {m.body}
-              </p>
-            </div>
-          ))
-        )}
-        <div ref={endRef} />
-      </div>
-      <div className="flex items-center gap-2 border-t border-surface-200 p-2 dark:border-surface-700">
-        <input
-          value={text}
-          onChange={(e) => setText(e.target.value.slice(0, 500))}
-          onKeyDown={(e) => e.key === "Enter" && send()}
-          placeholder="Escreva uma mensagem..."
-          className="flex-1 rounded-xl border border-surface-200 bg-white px-3 py-1.5 text-sm outline-none focus:border-brand-500 dark:border-surface-700 dark:bg-surface-850"
-        />
-        <button
-          onClick={send}
-          disabled={sending || !text.trim()}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-brand-500 text-white disabled:opacity-40"
-        >
-          <Send size={14} />
-        </button>
-      </div>
-    </div>
-  );
-}
-
 export function DriverAppPage() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
@@ -153,11 +84,14 @@ export function DriverAppPage() {
   const [deliveries, setDeliveries] = useState<DeliveryRow[]>([]);
   const [error, setError] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [chatOpenId, setChatOpenId] = useState<string | null>(null);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
   const statusRef = useRef<DriverStatus>("OFFLINE");
   const lastLocationAtRef = useRef(0);
+  // Enquanto um lote ("aceitar/retirei os N pedidos") roda no servidor, a lista não pode ser atualizada pela metade.
+  const batchRunningRef = useRef(false);
 
   function load() {
+    if (batchRunningRef.current) return;
     api
       .get<DriverRow>("/driver/me")
       .then((d) => {
@@ -261,6 +195,26 @@ export function DriverAppPage() {
     }
   }
 
+  /** Avança vários pedidos do mesmo passo, um de cada vez (evita corrida no servidor) — o próximo passo vale pra rota toda. */
+  async function runBatch(list: DeliveryRow[], action: string) {
+    setBusyId("batch");
+    batchRunningRef.current = true;
+    setError("");
+    try {
+      const result = await api.patch<{ done: number; errors: { orderNumber: number; message: string }[] }>(
+        "/driver/me/deliveries/batch",
+        { action, deliveryIds: list.map((d) => d.id) },
+      );
+      if (result.errors.length > 0) setError(result.errors.map((e) => `Pedido #${e.orderNumber}: ${e.message}`).join(" · "));
+    } catch (err) {
+      setError(friendlyLoadError(err));
+    } finally {
+      batchRunningRef.current = false;
+      load();
+      setBusyId(null);
+    }
+  }
+
   if (!driver) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-surface-50 p-4 dark:bg-surface-950">
@@ -279,6 +233,19 @@ export function DriverAppPage() {
   }
 
   const isOnline = driver.status !== "OFFLINE";
+
+  // Rota = tudo que está na minha mão. Com 2+ pedidos, vira um painel só (lista, total, mapa e botões em lote).
+  const isRoute = deliveries.length >= 2;
+  const batches = Object.entries(BATCH_LABELS)
+    .map(([status, cfg]) => ({ status, cfg: cfg!, list: deliveries.filter((d) => d.status === status) }))
+    .filter((b) => isRoute && b.list.length >= 2);
+  const batchedStatuses = new Set(batches.map((b) => b.status));
+  const beforePickup = deliveries.some((d) => ["DRIVER_ASSIGNED", "HEADING_TO_STORE", "WAITING_PICKUP"].includes(d.status));
+  const mapPoints = [
+    ...(beforePickup && deliveries[0] ? [{ lat: deliveries[0].pickupLat, lng: deliveries[0].pickupLng }] : []),
+    ...deliveries.filter((d) => d.destinationLat != null && d.destinationLng != null).map((d) => ({ lat: d.destinationLat!, lng: d.destinationLng! })),
+  ];
+  const toCollectCents = deliveries.filter((d) => d.order.paymentStatus !== "PAID").reduce((sum, d) => sum + d.order.totalCents, 0);
 
   return (
     <div className="min-h-screen bg-surface-50 pb-8 dark:bg-surface-950">
@@ -314,10 +281,57 @@ export function DriverAppPage() {
             </p>
           </Card>
         ) : (
-          deliveries.map((d, i) => {
+          <>
+            {isRoute && (
+              <Card className="space-y-3 border-2 border-emerald-400 p-4">
+                <div className="flex items-center justify-between">
+                  <p className="text-base font-bold">🛵 Sua rota — {deliveries.length} paradas</p>
+                  {toCollectCents > 0 && <p className="text-sm font-bold text-brand-600 dark:text-brand-400">Cobrar {brl(toCollectCents)}</p>}
+                </div>
+                <ol className="space-y-1 text-sm">
+                  {deliveries.map((d, i) => (
+                    <li key={d.id} className="flex gap-2">
+                      <span className="w-5 shrink-0 font-bold text-emerald-600 dark:text-emerald-400">{i + 1}.</span>
+                      <span>
+                        <span className="font-semibold">#{d.order.number}</span> {placeLabel(d.order) || "só o pino do mapa"}
+                      </span>
+                    </li>
+                  ))}
+                </ol>
+                {mapPoints.length > 0 && (
+                  <a
+                    href={routeUrl(mapPoints)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex items-center justify-center gap-2 rounded-xl border border-surface-200 py-2.5 text-sm font-semibold text-surface-700 dark:border-surface-700 dark:text-surface-200"
+                  >
+                    <MapIcon size={16} /> Abrir a rota completa no Maps
+                    {beforePickup ? " (loja + paradas)" : ""}
+                  </a>
+                )}
+                {batches.map((b) => (
+                  <div key={b.status} className="flex gap-2">
+                    {b.status === "DRIVER_ASSIGNED" && (
+                      <Button
+                        variant="secondary"
+                        className="flex-1"
+                        disabled={busyId === "batch"}
+                        onClick={() => confirm("Recusar a rota inteira?") && runBatch(b.list, "REJECT")}
+                      >
+                        Recusar
+                      </Button>
+                    )}
+                    <Button className="flex-[2]" disabled={busyId === "batch"} onClick={() => runBatch(b.list, b.cfg.next)}>
+                      {busyId === "batch" ? "..." : b.cfg.label(b.list.length)}
+                    </Button>
+                  </div>
+                ))}
+              </Card>
+            )}
+            {deliveries.map((d, i) => {
             const isPending = d.status === "DRIVER_ASSIGNED";
             const action = NEXT_ACTION[d.status];
-            const totalStops = deliveries.filter((x) => x.stopSequence != null).length;
+            const totalStops = deliveries.length;
             // A lista já vem ordenada por stopSequence (API) — o primeiro card é
             // sempre pra onde ir agora, não precisa o entregador comparar números.
             const isNextStop = i === 0 && totalStops > 1;
@@ -327,6 +341,22 @@ export function DriverAppPage() {
                 : d.destinationLat != null && d.destinationLng != null
                   ? { lat: d.destinationLat, lng: d.destinationLng, label: "cliente" }
                   : null;
+            const batched = batchedStatuses.has(d.status);
+            // Já saiu pra entrega: só a próxima parada fica aberta, as outras viram uma linha (toque pra abrir).
+            const collapsed = isRoute && !isNextStop && ["OUT_FOR_DELIVERY", "ARRIVING"].includes(d.status) && expandedId !== d.id;
+            if (collapsed) {
+              return (
+                <Card key={d.id} className="p-3">
+                  <button onClick={() => setExpandedId(d.id)} className="flex w-full items-center justify-between gap-2 text-left">
+                    <span className="text-sm">
+                      <span className="font-bold text-blue-600 dark:text-blue-400">{i + 1}ª</span>{" "}
+                      <span className="font-semibold">#{d.order.number}</span> {placeLabel(d.order) || "só o pino do mapa"}
+                    </span>
+                    <span className="shrink-0 text-xs text-surface-400">Abrir ▾</span>
+                  </button>
+                </Card>
+              );
+            }
 
             return (
               <Card
@@ -354,7 +384,7 @@ export function DriverAppPage() {
                             : "bg-blue-500/10 text-blue-600 dark:text-blue-400"
                         }`}
                       >
-                        {d.stopSequence}ª parada de {totalStops}
+                        {i + 1}ª parada de {totalStops}
                       </span>
                     )}
                   </div>
@@ -417,21 +447,19 @@ export function DriverAppPage() {
                       </a>
                     </>
                   )}
-                  <button
-                    onClick={() => setChatOpenId(chatOpenId === d.id ? null : d.id)}
-                    className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl border py-2 text-xs font-medium ${
-                      chatOpenId === d.id
-                        ? "border-brand-500 bg-brand-500/10 text-brand-600 dark:text-brand-400"
-                        : "border-surface-200 text-surface-600 dark:border-surface-700 dark:text-surface-300"
-                    }`}
-                  >
-                    <MessageCircle size={13} /> Chat
-                  </button>
+                  {d.order.customer?.phone && (
+                    <a
+                      href={waLink(d.order.customer.phone, whatsappGreeting(d))}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 py-2 text-xs font-medium text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
+                    >
+                      <MessageCircle size={13} /> WhatsApp
+                    </a>
+                  )}
                 </div>
 
-                {chatOpenId === d.id && <DeliveryChat deliveryId={d.id} />}
-
-                {isPending ? (
+                {batched ? null : isPending ? (
                   <div className="flex gap-2">
                     <Button variant="secondary" className="flex-1" onClick={() => reject(d)} disabled={busyId === d.id}>
                       Recusar
@@ -447,7 +475,8 @@ export function DriverAppPage() {
                 ) : null}
               </Card>
             );
-          })
+            })}
+          </>
         )}
       </div>
     </div>

@@ -145,6 +145,33 @@ const ORDER_SYNC_STATUS: Partial<Record<DeliveryStatus, "OUT_FOR_DELIVERY" | "DE
   DELIVERED: "DELIVERED",
 };
 
+/** Avança a entrega e, nos passos "saiu"/"entregue", espelha no status do pedido (avisa o cliente). */
+async function advanceAsDriver(params: {
+  tenantId: string;
+  userId: string;
+  deliveryId: string;
+  status: DeliveryStatus;
+  failedReason?: string;
+}) {
+  const updated = await advanceDeliveryStatus({
+    tenantId: params.tenantId,
+    deliveryId: params.deliveryId,
+    toStatus: params.status,
+    userId: params.userId,
+    failedReason: params.failedReason,
+  });
+  const orderSyncStatus = ORDER_SYNC_STATUS[params.status];
+  if (orderSyncStatus) {
+    await updateOrderStatus({
+      tenantId: params.tenantId,
+      orderId: updated.orderId,
+      toStatus: orderSyncStatus,
+      userId: params.userId,
+    }).catch((err) => console.warn(`Não foi possível sincronizar Order.status para ${updated.orderId}:`, err));
+  }
+  return updated;
+}
+
 driverSelfRoutes.patch(
   "/me/deliveries/:id/status",
   h(async (req, res) => {
@@ -156,20 +183,56 @@ driverSelfRoutes.patch(
     const delivery = await prisma.delivery.findFirst({ where: { id: req.params.id, tenantId } });
     if (!delivery || delivery.driverId !== driver.id) throw new AppError(403, "Essa entrega não está atribuída a você");
 
-    const updated = await advanceDeliveryStatus({
-      tenantId,
-      deliveryId: delivery.id,
-      toStatus: status,
-      userId: req.auth!.userId,
-      failedReason,
-    });
-
-    const orderSyncStatus = ORDER_SYNC_STATUS[status as DeliveryStatus];
-    if (orderSyncStatus) {
-      await updateOrderStatus({ tenantId, orderId: updated.orderId, toStatus: orderSyncStatus, userId: req.auth!.userId }).catch(
-        (err) => console.warn(`Não foi possível sincronizar Order.status para ${updated.orderId}:`, err),
-      );
-    }
+    const updated = await advanceAsDriver({ tenantId, userId: req.auth!.userId, deliveryId: delivery.id, status, failedReason });
     res.json(updated);
+  }),
+);
+
+/** Passos da rota que valem pra todas as entregas de uma vez (aceitar/recusar e as etapas da loja). */
+const BATCH_ACTIONS = ["ACCEPT", "REJECT", "WAITING_PICKUP", "PICKED_UP", "OUT_FOR_DELIVERY"] as const;
+const BATCH_MAX = 8;
+
+/**
+ * Avança várias entregas do próprio entregador num único pedido, em ordem de parada e uma de cada vez
+ * (cada passo atualiza o status do entregador — em paralelo um sobrescreveria o outro). Uma falha não
+ * interrompe as demais: volta a lista de erros pro app mostrar.
+ */
+driverSelfRoutes.patch(
+  "/me/deliveries/batch",
+  h(async (req, res) => {
+    const driver = await myDriver(req);
+    const { action, deliveryIds } = z
+      .object({ action: z.enum(BATCH_ACTIONS), deliveryIds: z.array(z.string()).min(1).max(BATCH_MAX) })
+      .parse(req.body);
+    const tenantId = tenantOf(req);
+    const deliveries = await prisma.delivery.findMany({
+      where: { id: { in: deliveryIds }, tenantId, driverId: driver.id },
+      include: { order: { select: { number: true } } },
+      orderBy: [{ stopSequence: "asc" }, { assignedAt: "asc" }],
+    });
+    if (deliveries.length !== new Set(deliveryIds).size) {
+      throw new AppError(403, "Uma ou mais entregas não estão atribuídas a você");
+    }
+
+    const errors: { orderNumber: number; message: string }[] = [];
+    let done = 0;
+    for (const delivery of deliveries) {
+      try {
+        if (action === "REJECT") {
+          await rejectDelivery({ tenantId, deliveryId: delivery.id, driverId: driver.id, userId: req.auth!.userId });
+        } else {
+          await advanceAsDriver({
+            tenantId,
+            userId: req.auth!.userId,
+            deliveryId: delivery.id,
+            status: action === "ACCEPT" ? "HEADING_TO_STORE" : action,
+          });
+        }
+        done += 1;
+      } catch (err) {
+        errors.push({ orderNumber: delivery.order.number, message: err instanceof Error ? err.message : "erro ao atualizar" });
+      }
+    }
+    res.json({ done, errors });
   }),
 );
