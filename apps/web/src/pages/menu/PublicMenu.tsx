@@ -1259,6 +1259,10 @@ function CheckoutSheet({
     setQuoteError("");
   }
 
+  // Itens do carrinho entram na taxa (alguns têm taxa mínima): recalcula quando a lista muda.
+  const productIds = [...new Set(cart.map((i) => i.product.id))];
+  const productIdsKey = productIds.join(",");
+
   useEffect(() => {
     if (type !== "DELIVERY" || !coords) {
       setDeliveryQuote(null);
@@ -1275,8 +1279,8 @@ function CheckoutSheet({
           const quote = await api.post<DeliveryQuote & { suggestedAddress?: { street: string; number: string; neighborhood: string; city: string } }>(
             `/public/${tenant.slug}/quote-delivery`,
             coords
-              ? { lat: coords.lat, lng: coords.lng, subtotalCents: subtotal }
-              : { street, number, neighborhood, city, subtotalCents: subtotal },
+              ? { lat: coords.lat, lng: coords.lng, subtotalCents: subtotal, productIds }
+              : { street, number, neighborhood, city, subtotalCents: subtotal, productIds },
           );
           if (quoteSeq.current !== seq) return;
           setDeliveryQuote(quote);
@@ -1299,7 +1303,7 @@ function CheckoutSheet({
     );
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [type, coords, tenant.slug, subtotal]);
+  }, [type, coords, tenant.slug, subtotal, productIdsKey]);
 
   let deliveryFee = type === "DELIVERY" ? (deliveryQuote?.feeCents ?? 0) : 0;
   if (couponApplied?.type === "FREE_SHIPPING") deliveryFee = 0;

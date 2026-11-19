@@ -21,6 +21,7 @@ const productSchema = z.object({
   showInKds: z.boolean().optional(),
   prepMinutes: z.number().int().min(0).optional(),
   weightGrams: z.number().int().min(0).optional().nullable(),
+  minDeliveryFeeCents: z.number().int().min(0).optional().nullable(),
   sku: z.string().optional().nullable(),
   internalCode: z.string().optional().nullable(),
   displayOrder: z.number().int().optional(),

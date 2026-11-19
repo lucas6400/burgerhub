@@ -101,6 +101,8 @@ export async function quoteDelivery(
   tenantId: string,
   address: Pick<DeliveryAddressInput, "street" | "number" | "neighborhood" | "city" | "lat" | "lng">,
   subtotalCents = 0,
+  /** Taxa mínima exigida pelos itens do pedido (ex.: lanche gourmet): a taxa final nunca fica abaixo dela. */
+  minFeeCents = 0,
 ): Promise<DeliveryQuote> {
   const settings = await prisma.tenantSettings.findUnique({ where: { tenantId } });
   if (settings?.storeLat == null || settings?.storeLng == null) {
@@ -154,6 +156,7 @@ export async function quoteDelivery(
     if (settings.freeDeliveryAbove != null && subtotalCents >= settings.freeDeliveryAbove) {
       feeCents = 0;
     }
+    feeCents = Math.max(feeCents, minFeeCents);
     return {
       feeCents,
       distanceKm: Math.round(distance * 10) / 10,
@@ -192,8 +195,19 @@ export async function quoteDelivery(
   if (settings.freeDeliveryAbove != null && subtotalCents >= settings.freeDeliveryAbove) {
     feeCents = 0;
   }
+  feeCents = Math.max(feeCents, minFeeCents);
 
   return { feeCents, distanceKm: Math.round(distance * 10) / 10, etaMinutes: tier.etaMinutes, point, precise };
+}
+
+/** Maior taxa mínima de entrega entre os produtos informados (0 se nenhum tem). Fonte única da regra "lanche gourmet = taxa mínima". */
+export async function minDeliveryFeeForProducts(tenantId: string, productIds: string[]): Promise<number> {
+  if (productIds.length === 0) return 0;
+  const rows = await prisma.product.findMany({
+    where: { tenantId, id: { in: productIds }, minDeliveryFeeCents: { not: null } },
+    select: { minDeliveryFeeCents: true },
+  });
+  return rows.reduce((max, r) => Math.max(max, r.minDeliveryFeeCents ?? 0), 0);
 }
 
 function polygonArea(poly: { lat: number; lng: number }[]): number {
@@ -279,7 +293,8 @@ export async function createOrder(input: CreateOrderInput) {
   let deliveryLocationPrecise = true;
   if (input.type === "DELIVERY") {
     if (!input.address) throw new AppError(400, "Endereço obrigatório para entrega");
-    const quote = await quoteDelivery(tenantId, input.address, subtotalCents);
+    const minFeeCents = products.reduce((max, p) => Math.max(max, p.minDeliveryFeeCents ?? 0), 0);
+    const quote = await quoteDelivery(tenantId, input.address, subtotalCents, minFeeCents);
     deliveryFeeCents = quote.feeCents;
     deliveryDistanceKm = quote.distanceKm;
     deliveryLat = quote.point.lat;

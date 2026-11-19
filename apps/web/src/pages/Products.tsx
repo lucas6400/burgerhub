@@ -41,6 +41,7 @@ interface ProductForm {
   whatsappImageUrl: string;
   categoryId: string;
   prepMinutes: string;
+  minDeliveryFee: string;
   sku: string;
   internalCode: string;
   showInKds: boolean;
@@ -55,6 +56,7 @@ const emptyForm: ProductForm = {
   whatsappImageUrl: "",
   categoryId: "",
   prepMinutes: "20",
+  minDeliveryFee: "",
   sku: "",
   internalCode: "",
   showInKds: true,
@@ -107,6 +109,7 @@ export function ProductsPage() {
       whatsappImageUrl: p.whatsappImageUrl ?? "",
       categoryId: p.categoryId,
       prepMinutes: String(p.prepMinutes),
+      minDeliveryFee: p.minDeliveryFeeCents ? (p.minDeliveryFeeCents / 100).toFixed(2).replace(".", ",") : "",
       sku: p.sku ?? "",
       internalCode: p.internalCode ?? "",
       showInKds: p.showInKds,
@@ -223,6 +226,7 @@ export function ProductsPage() {
       whatsappImageUrl: form.whatsappImageUrl || null,
       categoryId: form.categoryId,
       prepMinutes: parseInt(form.prepMinutes) || 20,
+      minDeliveryFeeCents: form.minDeliveryFee ? parseBrl(form.minDeliveryFee) : null,
       sku: form.sku || null,
       internalCode: form.internalCode || null,
       showInKds: form.showInKds,
@@ -593,6 +597,13 @@ export function ProductsPage() {
                 type="number"
                 value={form.prepMinutes}
                 onChange={(e) => setForm({ ...form, prepMinutes: e.target.value })}
+              />
+            </Field>
+            <Field label="Taxa mínima de entrega (R$)">
+              <Input
+                value={form.minDeliveryFee}
+                onChange={(e) => setForm({ ...form, minDeliveryFee: e.target.value })}
+                placeholder="vazio = taxa normal da região"
               />
             </Field>
             <Field label="Código PDV">

@@ -328,6 +328,8 @@ model Product {
   showInKds      Boolean  @default(true) // false p/ itens sem preparo (bebidas, sobremesas...) — não aparecem na Cozinha
   prepMinutes    Int      @default(20)
   weightGrams    Int?
+  // Taxa de entrega mínima quando o pedido leva este item (ex.: lanche gourmet cobra R$ 5 mesmo na região de entrega grátis). Taxa final = maior entre a da zona e esta.
+  minDeliveryFeeCents Int?
   sku            String?
   internalCode   String?
   displayOrder   Int      @default(0)

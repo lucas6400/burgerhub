@@ -103,7 +103,10 @@ interface OrderDraft {
   address?: { street: string; number: string; neighborhood: string; city: string; lat?: number; lng?: number };
   /** Quadra que o cliente ESCREVEU na conversa ("103 norte", "Quadra 305 Norte"): vale mais que o palpite do mapa. */
   statedQuadra?: string;
+  /** Taxa da REGIÃO do endereço (zona). A taxa que vale é a maior entre esta e o mínimo dos itens do carrinho — ver effectiveFeeCents. */
   deliveryFeeCents?: number;
+  /** Produtos com taxa mínima de entrega (id → centavos), recarregado a cada mensagem: lanche gourmet paga R$ 5 mesmo na região grátis. */
+  minFeeByProduct?: Record<string, number>;
   deliveryDistanceKm?: number;
   paymentMethod?: string;
   changeForCents?: number;
@@ -144,8 +147,23 @@ function lineExtraCents(i: DraftCartItem): number {
   return (i.sodas ?? []).reduce((s, g) => s + g.count * g.extraCents, 0) + (i.extras ?? []).reduce((s, e) => s + e.priceCents * e.byUnit.reduce((a, n) => a + n, 0), 0);
 }
 
+/** Maior taxa mínima de entrega entre os itens do carrinho (0 se nenhum tem). */
+function cartMinFeeCents(draft: OrderDraft): number {
+  return draft.cart.reduce((max, i) => Math.max(max, draft.minFeeByProduct?.[i.productId] ?? 0), 0);
+}
+
+/** Taxa de entrega que vale agora: a da região ou o mínimo dos itens, a maior. undefined = ainda não calculada. */
+function effectiveFeeCents(draft: OrderDraft): number | undefined {
+  return draft.deliveryFeeCents == null ? undefined : Math.max(draft.deliveryFeeCents, cartMinFeeCents(draft));
+}
+
+async function loadMinFeeByProduct(tenantId: string): Promise<Record<string, number>> {
+  const rows = await prisma.product.findMany({ where: { tenantId, minDeliveryFeeCents: { not: null } }, select: { id: true, minDeliveryFeeCents: true } });
+  return Object.fromEntries(rows.map((r) => [r.id, r.minDeliveryFeeCents ?? 0]));
+}
+
 function draftTotal(draft: OrderDraft) {
-  return draft.cart.reduce((s, i) => s + i.unitPriceCents * i.quantity + lineExtraCents(i), 0) + (draft.deliveryFeeCents ?? 0);
+  return draft.cart.reduce((s, i) => s + i.unitPriceCents * i.quantity + lineExtraCents(i), 0) + (effectiveFeeCents(draft) ?? 0);
 }
 
 /** Nome do item pro cliente/IA, com a marca do refri do combo e os adicionais quando existem. */
@@ -463,7 +481,8 @@ async function getCatalogText(tenantId: string): Promise<string> {
           // cardápio e a IA misturava ingredientes de lanches parecidos (X - Tudo com X Casa 63).
           const oneLine = p.description?.replace(/\s*\n\s*/g, " ").replace(/[\s,.]+$/, "").trim();
           const desc = oneLine ? ` — ${oneLine}` : "";
-          return `  id="${p.id}" | ${p.name} | ${brl(price)}${desc}`;
+          const minFee = p.minDeliveryFeeCents ? ` [TAXA DE ENTREGA MÍNIMA ${brl(p.minDeliveryFeeCents)}: onde a entrega é grátis (região Norte) este item paga ${brl(p.minDeliveryFeeCents)}; nas demais regiões vale a taxa normal]` : "";
+          return `  id="${p.id}" | ${p.name} | ${brl(price)}${desc}${minFee}`;
         })
         .join("\n");
       return `${c.name.toUpperCase()}\n${items}`;
@@ -740,7 +759,7 @@ async function applyLastAddress(tenantId: string, phone: string, draft: OrderDra
     draft.deliveryFeeCents = quote.feeCents;
     draft.deliveryDistanceKm = quote.distanceKm;
     draft.type = "DELIVERY";
-    return `Entrega no mesmo endereço do último pedido. Taxa: ${brl(quote.feeCents)}.`;
+    return `Entrega no mesmo endereço do último pedido. Taxa: ${brl(Math.max(quote.feeCents, cartMinFeeCents(draft)))}.`;
   } catch {
     return null;
   }
@@ -968,7 +987,7 @@ function nextStepPrompt(draft: OrderDraft): string {
   if (!draft.paymentMethod) return "Qual a forma de pagamento? *Pix*, *dinheiro*, *crédito* ou *débito*?";
   const items = draft.cart.map((i) => `${i.quantity}x ${cartLabel(i)}`).join(", ");
   const where = draft.type === "DELIVERY" ? `Entrega em ${formatAddress(draft.address)}` : "Retirada no balcão";
-  return `Confere aí: *${items}* — ${where}. Taxa de entrega ${brl(draft.deliveryFeeCents ?? 0)}. *Total: ${brl(draftTotal(draft))}* no ${PAYMENT_LABEL[draft.paymentMethod] ?? draft.paymentMethod}. *Posso confirmar?* 😊`;
+  return `Confere aí: *${items}* — ${where}. Taxa de entrega ${brl(effectiveFeeCents(draft) ?? 0)}. *Total: ${brl(draftTotal(draft))}* no ${PAYMENT_LABEL[draft.paymentMethod] ?? draft.paymentMethod}. *Posso confirmar?* 😊`;
 }
 
 const ASKS_FULFILLMENT_RE = /\b(entrega|retirada|retirar|buscar)\b[^.?!]*\bou\b[^.?!]*\b(entrega|retirada|retirar|buscar|retira)\b[^.?!]*\?/i;
@@ -1086,7 +1105,8 @@ function buildDynamicSystemBlock(draft: OrderDraft, isOpenNow: boolean, activeOr
     return `${openLine}\n\nEstado atual do pedido: carrinho vazio, nada definido ainda.${postSale}${menuLine(draft)}`;
   }
   const items = draft.cart.map((i) => `${i.quantity}x ${cartLabel(i)}${i.notes ? ` (${i.notes})` : ""}`).join(", ") || "vazio";
-  const fee = draft.deliveryFeeCents != null ? brl(draft.deliveryFeeCents) : "não calculada";
+  const feeNow = effectiveFeeCents(draft);
+  const fee = feeNow != null ? brl(feeNow) : "não calculada";
   return `${openLine}
 
 Estado atual do pedido (fonte de verdade, não repita de memória — sempre confira aqui; se um campo já está preenchido, NUNCA pergunte de novo):
@@ -1316,6 +1336,7 @@ export async function handleAiConversation(
   }
 
   const draft = data.draft;
+  draft.minFeeByProduct = await loadMinFeeByProduct(tenantId);
   // Pino de localização que o rascunho tinha quando ESTA execução começou (ver adoptConcurrentLocation).
   const pinAtStart = pinKey(draft.address);
   // Quadra escrita pelo cliente (ou dentro do endereço de um link de mapa que ele colou): guardada pro pedido.
@@ -1414,9 +1435,13 @@ export async function handleAiConversation(
       draft.deliveryFeeCents = quote.feeCents;
       draft.deliveryDistanceKm = quote.distanceKm;
       draft.type = "DELIVERY";
-      const feeText = quote.feeCents === 0 ? "entrega grátis 🎉" : brl(quote.feeCents);
+      const shownFee = Math.max(quote.feeCents, cartMinFeeCents(draft));
+      const feeText = shownFee === 0 ? "entrega grátis 🎉" : brl(shownFee);
+      // Região grátis + carrinho sem lanche gourmet: já avisa que os gourmet têm taxa fixa, pra não ser surpresa depois.
+      const gourmetFee = Math.max(0, ...Object.values(draft.minFeeByProduct ?? {}));
+      const gourmetNote = gourmetFee > shownFee ? `\n(Os lanches *gourmet* têm taxa de entrega de ${brl(gourmetFee)}.)` : "";
       const closing = draft.cart.length > 0 ? "*Posso seguir com o seu pedido?*" : "O que você vai querer pedir?";
-      const replyText = `Entregamos aí ✅\nTaxa: ${feeText}\nPrevisão: aproximadamente ${quote.etaMinutes} minutos.\n${closing}`;
+      const replyText = `Entregamos aí ✅\nTaxa: ${feeText}${gourmetNote}\nPrevisão: aproximadamente ${quote.etaMinutes} minutos.\n${closing}`;
       // Isso decide o carrinho/endereço direto no código (nunca confia na IA
       // pra taxa/endereço), mas a IA precisa "lembrar" que isso aconteceu nas
       // próximas mensagens — sem isso ela não vê no histórico que o endereço
@@ -1739,7 +1764,7 @@ export async function handleAiConversation(
       draft.address = { ...address, ...pin };
       draft.deliveryFeeCents = quote.feeCents;
       draft.deliveryDistanceKm = quote.distanceKm;
-      return `Endereço confirmado. Taxa de entrega: ${brl(quote.feeCents)} (~${quote.distanceKm} km, ${quote.etaMinutes} min).`;
+      return `Endereço confirmado. Taxa de entrega: ${brl(Math.max(quote.feeCents, cartMinFeeCents(draft)))} (~${quote.distanceKm} km, ${quote.etaMinutes} min).`;
     },
   });
 

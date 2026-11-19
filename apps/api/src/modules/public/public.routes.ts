@@ -5,7 +5,7 @@ import { h } from "../../lib/http.js";
 import { AppError } from "../../middlewares/error.js";
 import { rateLimit } from "../../middlewares/rateLimit.js";
 import { isStoreOpenNow } from "../../utils/storeTime.js";
-import { createOrder, quoteDelivery, validateCoupon } from "../orders/orders.service.js";
+import { createOrder, minDeliveryFeeForProducts, quoteDelivery, validateCoupon } from "../orders/orders.service.js";
 import { optionalCustomerAuth } from "../customer-auth/customer-auth.middleware.js";
 import { reverseGeocode } from "../orders/geocoding.js";
 import {
@@ -130,6 +130,8 @@ const quoteDeliverySchema = z
     lat: z.number().optional(),
     lng: z.number().optional(),
     subtotalCents: z.number().int().min(0).default(0),
+    /** Produtos no carrinho: alguns têm taxa mínima de entrega (ex.: lanche gourmet). */
+    productIds: z.array(z.string()).max(80).optional(),
   })
   .refine(
     (d) => (d.lat != null && d.lng != null) || (d.street && d.number && d.neighborhood && d.city),
@@ -144,6 +146,7 @@ publicRoutes.post(
     const data = quoteDeliverySchema.parse(req.body);
     const usingCoords = data.lat != null && data.lng != null;
 
+    const minFeeCents = await minDeliveryFeeForProducts(tenant.id, data.productIds ?? []);
     const quote = await quoteDelivery(
       tenant.id,
       {
@@ -155,6 +158,7 @@ publicRoutes.post(
         lng: data.lng,
       },
       data.subtotalCents,
+      minFeeCents,
     );
 
     const suggestedAddress = usingCoords

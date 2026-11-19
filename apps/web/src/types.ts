@@ -99,6 +99,7 @@ export interface Product {
   showInKds: boolean;
   prepMinutes: number;
   weightGrams?: number | null;
+  minDeliveryFeeCents?: number | null;
   sku?: string | null;
   internalCode?: string | null;
   displayOrder: number;
