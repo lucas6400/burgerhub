@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { LogOut, Map as MapIcon, MapPin, MessageCircle, Navigation, Phone } from "lucide-react";
 import { api, ApiError } from "../../lib/api";
-import { brl, waLink } from "../../lib/format";
+import { brl, telLink, waLink } from "../../lib/format";
 import { Button, Card, Toggle } from "../../components/ui";
 import { useAuth } from "../../stores/auth";
 import { homePathFor } from "../../lib/access";
@@ -413,7 +413,7 @@ export function DriverAppPage() {
                 <div className="mb-3 flex gap-2">
                   {d.order.customer?.phone && (
                     <a
-                      href={`tel:${d.order.customer.phone}`}
+                      href={telLink(d.order.customer.phone)}
                       className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-surface-200 py-2 text-xs font-medium text-surface-600 dark:border-surface-700 dark:text-surface-300"
                     >
                       <Phone size={13} /> Ligar

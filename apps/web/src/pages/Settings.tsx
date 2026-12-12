@@ -16,6 +16,8 @@ import { isDesktopApp } from "../lib/print";
 import { disablePushNotifications, enablePushNotifications, getPushSubscriptionStatus, pushSupported } from "../lib/push";
 import { AuditLogTab } from "./settings/AuditLogTab";
 import { LoyaltyTab } from "./settings/LoyaltyTab";
+import { VoucherCard } from "./settings/VoucherCard";
+import { ExtrasTab, type BotExtra } from "./settings/ExtrasTab";
 import {
   Badge,
   Button,
@@ -52,6 +54,8 @@ interface SettingsData {
     pixGateEnabled?: boolean;
     metaPixelId?: string | null;
     customHeadScript?: string | null;
+    paymentMethods: string;
+    botExtras?: BotExtra[] | null;
     acceptsDelivery: boolean;
     acceptsPickup: boolean;
     acceptsDineIn: boolean;
@@ -108,6 +112,7 @@ const TABS = [
   "Horários",
   "Entrega",
   "Pagamentos",
+  "Adicionais",
   "iFood",
   "Fidelidade",
   "Equipe",
@@ -991,7 +996,13 @@ export function SettingsPage() {
         </div>
       )}
 
+      {tab === "Adicionais" && (
+        <ExtrasTab extras={s.botExtras ?? []} onChange={(botExtras) => saveSettings({ botExtras })} />
+      )}
+
       {tab === "Pagamentos" && (
+        <>
+        <VoucherCard value={s.paymentMethods} onChange={(paymentMethods) => saveSettings({ paymentMethods })} />
         <Card className="max-w-2xl space-y-4 p-5">
           <div className="flex items-center justify-between">
             <div>
@@ -1094,6 +1105,7 @@ export function SettingsPage() {
             )}
           </div>
         </Card>
+        </>
       )}
 
       {tab === "iFood" && (

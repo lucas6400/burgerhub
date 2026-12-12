@@ -52,7 +52,9 @@ export async function classifyReplyToQuestion(tenantId: string, botQuestion: str
     const response = await getAnthropicClient().messages.parse(
       {
         model: AI_MODEL_HAIKU,
-        max_tokens: 40,
+        max_tokens: 80,
+        // O Haiku 5.5 pensa por padrão e o raciocínio conta no max_tokens: a resposta sairia vazia.
+        thinking: { type: "disabled" },
         system: [{ type: "text", text: SYSTEM_PROMPT, cache_control: { type: "ephemeral" } }],
         messages: [
           {

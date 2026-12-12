@@ -76,6 +76,9 @@ model AiUsageLog {
   cacheReadInputTokens     Int      @default(0)
   // Calculado com a tabela de preço vigente NO MOMENTO da chamada — nunca recalculado depois.
   estimatedCostCents       Int
+  // Mesmo custo em micro-dólares (1 centavo = 10.000). É este que se soma nos relatórios:
+  // chamadas baratas (Haiku 5.5) arredondam pra 0 em centavos inteiros.
+  estimatedCostMicros      Int      @default(0)
   createdAt                DateTime @default(now())
 
   @@index([tenantId, createdAt])

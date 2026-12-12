@@ -8,7 +8,9 @@
  */
 export function normalizeBrazilPhone(raw: string): string {
   const digits = raw.replace(/\D/g, "");
-  if (digits.length === 10 || digits.length === 11) return `55${digits}`;
+  // Só acrescenta o 55 se parece DDD + número brasileiro — um número americano (1 + 10 dígitos) também tem 11 dígitos
+  // e ganharia um 55 na frente, indo parar num número inexistente.
+  if (/^[1-9][1-9]/.test(digits) && (digits.length === 10 || (digits.length === 11 && digits[2] === "9"))) return `55${digits}`;
   return digits;
 }
 
@@ -21,7 +23,10 @@ export function normalizeBrazilPhone(raw: string): string {
  */
 export function brazilCellphoneLink(raw: string): string {
   let digits = raw.replace(/\D/g, "");
-  if (digits.startsWith("55") && (digits.length === 12 || digits.length === 13)) digits = digits.slice(2);
+  const isBrNational = (d: string) => /^[1-9][1-9]/.test(d) && (d.length === 10 || (d.length === 11 && d[2] === "9"));
+  if (digits.startsWith("55") && !isBrNational(digits) && isBrNational(digits.slice(2))) digits = digits.slice(2);
+  // Número de outro país (DDI que não é 55): usa como está, sem "abrasileirar" com um 55 na frente.
+  if (!isBrNational(digits)) return `https://wa.me/${digits}`;
   if (digits.length === 10 && /^\d{2}[6-9]/.test(digits)) {
     digits = `${digits.slice(0, 2)}9${digits.slice(2)}`;
   }

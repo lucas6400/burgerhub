@@ -12,15 +12,18 @@ import { onlinePaymentsAvailable, startPayment } from "../payments/payments.serv
 import { answerDeliveryAreaQuery, answerGeneralDeliveryQuestion, answerStoreAddressQuestion } from "./delivery-query.helper.js";
 import { allowAiConversationTurn } from "./ai-conversation-throttle.js";
 import { moveLead } from "./labels.service.js";
+import { comboMentioned, messageMentionsCombo } from "./combo-match.js";
 import { recordOutboundMessage } from "./messages.service.js";
 import { getWhatsAppSenderFor, instanceNameFor, waTransport, type WaRawImageMessage } from "./transport.js";
 import { describeInstant, describeOpening, isStoreBlockingOrders, isStoreOpenNow, nextOpeningAfter, nowInStoreTimezone, reopeningAfterOverride } from "../../utils/storeTime.js";
 import { getAnthropicClient, AI_MODEL_HAIKU, AI_MODEL_SONNET, AI_MODEL_EXECUTOR } from "../ai/anthropic-client.js";
 import { logAiUsage, type AiUsagePurpose } from "../ai/usage-log.js";
 import type { TokenUsage } from "../ai/pricing.js";
-import { composeReply, pickRedatorModel, type ComposeReplyInput } from "./redator.service.js";
+import { composeReply, type ComposeReplyInput } from "./redator.service.js";
 import { classifyReplyToQuestion } from "./reply-intent.service.js";
-import { parseSodaRules, canonicalBrand, comboSodaSize, sizeRule, buildSodaPolicyText, SIZE_LABEL } from "./soda-rules.js";
+import { parseSodaRules, canonicalBrand, comboSodaSize, sizeRule, buildSodaPolicyText, asksUnlistedSoda, DEFAULT_SODA_RULES, SIZE_LABEL } from "./soda-rules.js";
+import { acceptedPayments, extractPayment, isCardPayment, paymentOptionsText, buildPaymentPolicyText, PAYMENT_LABEL, BOT_PAYMENT_METHODS, type BotPaymentMethod } from "./payment-methods.js";
+import { isNoPinAttempt, looksLikeWrittenAddress, NO_PIN_TRIES_BEFORE_HANDOFF } from "./delivery-pin.js";
 import { parseExtras, findExtra, buildExtrasPolicyText, MAX_EXTRA_PER_UNIT } from "./extras.js";
 import {
   alertComplaint,
@@ -33,6 +36,7 @@ import {
   extractSplitAmounts,
   isDecline,
   findActiveOrder,
+  handleNoPinHandoff,
   handleHumanRequest,
   isComplaint,
   isHumanRequest,
@@ -131,6 +135,11 @@ interface OrderDraft {
   paymentSplitNote?: string;
   /** Referência de endereço / recado pro entregador ("portão cinza"): vai no endereço do pedido. */
   deliveryRef?: string;
+  /** Formas de pagamento que a loja aceita, recarregadas a cada mensagem. */
+  acceptedPayments?: BotPaymentMethod[];
+  /** Quantas vezes o cliente tentou seguir a entrega sem mandar o pino, e o endereço que ele escreveu. */
+  noPinTries?: number;
+  typedAddress?: string;
 }
 
 interface AiConversationData {
@@ -540,10 +549,8 @@ function hoursText(hours: { weekday: number; openTime: string; closeTime: string
     .join("\n");
 }
 
-/** Regra de refri das lojas SEM sodaRules configurado: o bot nunca promete marca (a loja manda o que tiver no estoque). */
-const DEFAULT_SODA_RULES = `NUNCA pergunte nem cite marca/sabor de refrigerante (Pepsi, Guaraná, Coca…): quem escolhe é a loja pelo estoque. Se o cliente perguntar qual tem, diga que varia conforme o estoque do dia e que a gente manda o que tiver. Não coloque marca nas observações do item.
-- Se o cliente pedir refrigerante/bebida sem especificar marca ou sabor, NÃO pergunte qual marca/sabor ele quer — apenas registre o item do cardápio normalmente.
-- TROCA OU ESCOLHA DE MARCA DE REFRI ("troca o guaraná por coca", "quero coca"): NUNCA confirme, prometa nem negue marca alguma (nem Coca, nem Pepsi, nem Guaraná) — já aconteceu de prometerem Coca e chegar Guaraná. Diga só que a marca depende do estoque do dia e que a loja manda o que tiver, e siga o pedido normalmente. Nunca escreva "consigo trocar", "sem problema" nem "anotei a troca".`;
+/** Loja sem lista de adicionais: o pedido não pode travar esperando a equipe (a IA nem colocava o lanche no carrinho). */
+const NO_EXTRAS_RULE = `ADICIONAIS: a loja não tem lista de adicionais com preço. Se o cliente pedir um adicional num lanche ("com bacon extra", "mais um ovo"): registre o LANCHE nesta mesma resposta com update_cart_item, com notes "PEDIU ADICIONAL: (o que ele pediu) — equipe confirma o valor", chame ask_team e diga que o lanche já está no pedido e que a equipe confirma o adicional e o valor. Siga o pedido normalmente, sem inventar preço.`;
 
 function buildStaticSystemBlock(
   tenantName: string,
@@ -554,6 +561,7 @@ function buildStaticSystemBlock(
   acceptsDineIn: boolean,
   sodaPolicy: string | null,
   extrasPolicy: string | null,
+  paymentPolicy: string,
 ): string {
   return `Você é a atendente virtual da hamburgueria "${tenantName}" no WhatsApp. Conduza a conversa inteira do pedido em português do Brasil, de forma natural e calorosa, sem menu numerado — o cliente fala o que quer como falaria com um atendente de verdade.
 
@@ -610,13 +618,14 @@ Regras importantes:
 - ONDE FICAMOS: quando o cliente perguntar onde a loja fica / endereço / como chegar, chame send_store_location (envia o pino do mapa) e escreva só uma frase curta com o endereço.
 - ALTERAÇÃO DE PEDIDO EM ANDAMENTO (tirar ingrediente, alergia, trocar item): chame request_order_change com a alteração COMPLETA, e chame DE NOVO sempre que o cliente acrescentar/esclarecer algo. NUNCA diga que a equipe "está ciente" ou que "avisou" sem ter chamado a ferramenta NESTA resposta. Se for alergia, trate como urgente e peça só o que falta (qual item), uma pergunta por vez.
 - Se o cliente tem PEDIDO EM ANDAMENTO (veja o estado do pedido), perguntas como "vai demorar?", "cadê meu pedido?" ou "já saiu?" respondem com o status REAL informado lá — nunca invente prazo. Se já passou do tempo estimado, peça desculpa e diga que a equipe está acompanhando a entrega. Nunca passe telefone do entregador: diga que a equipe avisa quando ele chegar.
-${extrasPolicy ? `- ${extrasPolicy}
-` : ""}- ITEM FORA DO CARDÁPIO (cremes, sobremesas, lanche kids, qualquer coisa que não esteja na lista acima): diga com educação que não tem no cardápio. NUNCA ofereça como se existisse, nem diga "consigo", "posso pedir pra cozinha" ou "vou adicionar". Se o cliente insistir, diga que vai confirmar com a equipe.
+- ${extrasPolicy ?? NO_EXTRAS_RULE}
+- ${paymentPolicy}
+- ITEM FORA DO CARDÁPIO (cremes, sobremesas, lanche kids, qualquer coisa que não esteja na lista acima): diga com educação que não tem no cardápio. NUNCA ofereça como se existisse, nem diga "consigo", "posso pedir pra cozinha" ou "vou adicionar". Se o cliente insistir, diga que vai confirmar com a equipe.
 - Quando o cliente mandar várias mensagens seguidas com mais de uma pergunta, responda TODAS (uma frase curta pra cada), sem esquecer nenhuma. Se ele só pedir pra aguardar ("só um instante"), responda curto e simpático, sem repetir o pedido nem puxar a venda.
 - REGISTRE ANTES DE RESPONDER: quando o cliente pedir um item, trocar ou tirar algo, você DEVE chamar update_cart_item NESTA resposta — nunca escreva "boa escolha", "adicionei", "anotei" nem o preço como se já estivesse no pedido sem ter chamado a ferramenta (já aconteceu de o pedido seguir pro pagamento com o carrinho vazio). Depois de chamar, confira o "Carrinho agora" que a ferramenta devolveu: se ainda tiver o item que o cliente mandou trocar/tirar, remova-o (quantity 0) antes de responder. Ao pedir pra trocar de combo, o antigo SAI e o novo ENTRA.
 - Número no meio de uma frase é QUANTIDADE, não posição da lista: "2 x tudo + refri 1L" são 2 X-Tudo (combo de 2), nunca o item nº 2 da lista. Só uma mensagem que seja SÓ o número ("4") é posição da lista.
 - Referência de endereço ou recado pro entregador ("portão azul", "ao lado da papelaria", "liga quando chegar"): se já existe pedido em andamento, chame request_order_change com o texto; se ainda é só o carrinho, registre em notes do primeiro item (update_cart_item, ex.: "REF. ENTREGA: portão azul"). NUNCA diga "vou repassar pro entregador" ou "anotei o endereço" sem ter registrado.
-- Nunca comente nem explique o que aparece em outros apps (iFood etc.) e nunca diga que vai mandar a chave Pix: ela só sai pelo sistema quando o cliente pedir pra pagar na hora. Pagamento dividido entre formas (ex.: 20 no dinheiro e o resto no Pix): o SISTEMA já registra no pedido e avisa a equipe — diga que anotou do jeito que o cliente falou e que a equipe confirma com ele; nunca diga que não dá pra dividir. Vale-alimentação: diga que vai confirmar com a equipe e siga o pedido.
+- Nunca comente nem explique o que aparece em outros apps (iFood etc.) e nunca diga que vai mandar a chave Pix: ela só sai pelo sistema quando o cliente pedir pra pagar na hora. Pagamento dividido entre formas (ex.: 20 no dinheiro e o resto no Pix): o SISTEMA já registra no pedido e avisa a equipe — diga que anotou do jeito que o cliente falou e que a equipe confirma com ele; nunca diga que não dá pra dividir.
 - PERSONALIZAÇÃO ou pedido especial que o cardápio não cobre (lanche simplificado como "só pão, carne e queijo", montar de outro jeito, condição especial): NUNCA diga "não temos", "não fazemos" nem "não dá" — a equipe às vezes faz. Chame ask_team com o pedido do cliente e diga que vai confirmar com a equipe e já retorna.
 - MENSAGEM MARCADA (o cliente usou "responder" do WhatsApp): a mensagem começa com "↩️ Respondeu à mensagem…: "texto"" e depois vem o que ele escreveu. O texto entre aspas é a mensagem a que ele se refere. Se ele escreveu só "." (ou "isso", "esse", "ok"), quer dizer A MESMA COISA da mensagem citada: se a citada é pedido ou dúvida DELE ("que ele mesmo escreveu antes"), trate como se tivesse acabado de escrever aquilo (e registre o pedido); se é da loja (uma pergunta), o "." é um SIM/ok a ela. Nunca cite a marcação de volta nem diga que ele "marcou".
 - PONTUAÇÃO SOLTA ("." , "..", "?") SEM citação: o cliente só está chamando atenção ou esperando — responda curto retomando o próximo passo do pedido; NUNCA entenda como forma de pagamento, confirmação ou escolha de item.
@@ -632,9 +641,35 @@ function replaceLastAssistantText(history: Anthropic.Beta.Messages.BetaMessagePa
 }
 
 /** Abertura pra quem chega já com um item na mão (clique de anúncio): apresenta a casa e o lanche em duas partes — texto de apresentação, foto do item (se existir) e depois o convite à localização. */
-async function buildAdIntro(tenantId: string, tenantName: string, draft: OrderDraft): Promise<{ head: string; tail: string; imageUrl?: string; imageName?: string }> {
+/**
+ * Combo gourmet ("63 Classic + refrigerante lata"): a foto do combo mostra o refri, mas no WhatsApp fica mais
+ * bonito só o lanche. Devolve as fotos (jpg do WhatsApp) dos lanches que compõem o combo, na ordem em que
+ * aparecem no nome — "Double Bacon Melt" não pode casar também com "Bacon Melt", por isso casa o nome mais
+ * longo primeiro e apaga o trecho já usado.
+ */
+async function gourmetBurgerPhotos(tenantId: string, comboName: string): Promise<string[]> {
+  if (!comboName.includes("+")) return [];
+  const burgers = await prisma.product.findMany({
+    where: { tenantId, category: { name: { equals: "LANCHES GOURMET", mode: "insensitive" } }, NOT: { name: { contains: "+" } }, whatsappImageUrl: { not: null } },
+    select: { name: true, whatsappImageUrl: true },
+  });
+  let rest = comboName.toLowerCase();
+  const found: { at: number; url: string }[] = [];
+  for (const b of [...burgers].sort((a, c) => c.name.length - a.name.length)) {
+    const at = rest.indexOf(b.name.toLowerCase());
+    if (at < 0 || !b.whatsappImageUrl) continue;
+    found.push({ at, url: b.whatsappImageUrl });
+    rest = rest.slice(0, at) + " ".repeat(b.name.length) + rest.slice(at + b.name.length);
+  }
+  return found.sort((a, c) => a.at - c.at).map((f) => f.url);
+}
+
+async function buildAdIntro(tenantId: string, tenantName: string, draft: OrderDraft): Promise<{ head: string; tail: string; imageUrls: string[]; imageName?: string }> {
   const line = draft.cart[0];
   const product = await prisma.product.findFirst({ where: { id: line.productId, tenantId }, select: { whatsappImageUrl: true, imageUrl: true, name: true } });
+  const burgerPhotos = await gourmetBurgerPhotos(tenantId, product?.name ?? line.name);
+  const ownPhoto = product?.whatsappImageUrl ?? product?.imageUrl ?? undefined;
+  const imageUrls = burgerPhotos.length > 0 ? burgerPhotos : ownPhoto ? [ownPhoto] : [];
   const items = draft.cart.map((i) => (i.quantity > 1 ? `${i.quantity}x ${cartLabel(i)}` : cartLabel(i))).join(" + ");
 
   const token = line.name.match(/X[\s-]*(Tudo|Bacon|Salada|Calabresa)/i)?.[1];
@@ -652,7 +687,7 @@ async function buildAdIntro(tenantId: string, tenantName: string, draft: OrderDr
   const offerLine = draft.cart.some((i) => /\+|combo/i.test(i.name)) ? `Hoje o combo é *${items}* por *${brl(draftTotal(draft))}*.` : `Anotei *${items}* — *${brl(draftTotal(draft))}*.`;
   const head = `Oi! 🍔 Seja bem-vindo à *${tenantName}*.\n${offerLine}${descLine}`;
   const tail = "Me manda sua 📍 localização (📎 → Localização → escolha o ponto da casa no mapa — localização FIXA, não a atual nem a em tempo real) que eu confirmo a taxa e o tempo de entrega na hora — ou, se preferir, é retirada no balcão. 🛵";
-  return { head, tail, imageUrl: product?.whatsappImageUrl ?? product?.imageUrl ?? undefined, imageName: product?.name };
+  return { head, tail, imageUrls, imageName: product?.name };
 }
 
 const ACTIVE_ORDER_STATUS_LABELS: Record<string, string> = {
@@ -673,16 +708,6 @@ const FALSE_CONFIRMATION_RE =
   /pedido\s*\*?(?:#\s*\d+)?\*?\s*(foi|est[aá])?\s*confirmad[oa]|pedido\s*\*?#\s*\d+\*?\s*(foi|est[aá]|j[aá]|ficou)(?=[\s.,!]|$)|confirmamos\s+(o\s+)?seu\s+pedido|n[uú]mero\s+do\s+(seu\s+)?pedido|(est[aá]|foi|vai)\s+a\s+caminho|entregador\s+(chega|est[aá]\s+a\s+caminho)|pedido\s+(j[aá]\s+)?(foi\s+)?(registrado|enviado|anotado)|confirmar\s+essa\s+altera[cç][aã]o|equipe\s+est[aá]\s+acompanhando|j[aá]\s+(t[aá]|est[aá])\s+(vindo|saindo|a\s+caminho|indo)|(lanche|pedido|entregador)\s+(j[aá]\s+)?(t[aá]|est[aá])\s+(a\s+caminho|saindo|vindo|indo|sendo\s+preparado|na\s+fila|preparando)|na\s+fila\s+da\s+cozinha|entregador\s+(j[aá]\s+)?(saiu|t[aá]\s+indo|est[aá]\s+indo)/i;
 
 /** Resposta curta que confirma um resumo já lido ("sim", "ok", "pode confirmar"...). */
-/** O modelo às vezes NARRA a forma de pagamento sem chamar set_payment_method — o cliente disse, o código registra. */
-function extractPayment(text: string): string | undefined {
-  const t = text.toLowerCase();
-  if (/\bpix\b/.test(t)) return "PIX";
-  if (/d[ée]bito/.test(t)) return "DEBIT";
-  if (/cr[ée]dito/.test(t)) return "CREDIT";
-  if (/dinheiro|esp[eé]cie/.test(t)) return "CASH";
-  return undefined;
-}
-
 function lastAssistantText(history: Anthropic.Beta.Messages.BetaMessageParam[]): string {
   for (let i = history.length - 1; i >= 0; i--) {
     const m = history[i];
@@ -846,11 +871,12 @@ function neutralizeTone(text: string): string {
 }
 
 /**
- * Marca de refri nunca é prometida: a loja manda o que tiver no estoque do dia. Já aconteceu de a IA
- * responder "troco por Coca sem problema" e o pedido chegar com Guaraná (cliente reclamou).
+ * Marca que a loja não tem no cardápio nunca é prometida. Já aconteceu de a IA responder "troco por Coca
+ * sem problema" e o pedido chegar com Guaraná (cliente reclamou).
  * "Guaraná" sozinho NÃO dispara: vem no texto dos anúncios ("combo ... + Guaraná 1L").
  */
-const SODA_BRAND_RE = /\b(coca(?:[\s-]?cola)?|pepsi|fanta|sprite|guaran[aá]|sukita|dolly)\b/i;
+// Sem \b no final: em JavaScript "á" não conta como letra e "Guaraná" passava batido.
+const SODA_BRAND_RE = /\b(coca(?:[\s-]?cola)?|pepsi|fanta|sprite|guaran[aá]|sukita|dolly)(?![a-zà-ú])/i;
 const SODA_SWAP_REQUEST_RE = /\b(coca(?:[\s-]?cola)?|pepsi|fanta|sprite)\b|(troc|mud|substitu|no lugar|em vez|ao inv[eé]s)[^.?!\n]{0,40}guaran/i;
 const SODA_QUESTION_OR_SWAP_RE = /\?|\btem\b|\btroc|\bconsegue\b|\bpode ser\b|\bd[aá] pra\b/i;
 const SODA_PROMISE_RE = /prefer[eê]ncia|\btroc(a|ar|amos)\b|registrad|anotei|deixei (anotad|registrad)|\bconsigo\b|\bsem problema\b|\bpode sim\b|\bclaro\b/i;
@@ -978,13 +1004,11 @@ function storeClosedNotice(settings: OpenSettings, hours: StoreHours): string {
   return `⏰ Só um aviso: a loja está *fechada* agora${when ? ` — abrimos *${when}*` : ""}. Mas já posso anotar seu pedido pra gente preparar assim que abrir! 😊`;
 }
 
-const PAYMENT_LABEL: Record<string, string> = { PIX: "Pix", CASH: "dinheiro", DEBIT: "cartão de débito", CREDIT: "cartão de crédito" };
-
 function nextStepPrompt(draft: OrderDraft): string {
   if (draft.cart.length === 0) return "O que você gostaria de pedir? 🍔";
   if (!draft.type) return "Anotado! 😊 Vai ser *entrega* ou *retirada aqui na loja*?";
   if (draft.type === "DELIVERY" && !draft.address) return "📍 Me manda sua localização: toque no 📎 (clipe) → *Localização* → *escolha o ponto da casa no mapa* (localização *fixa* — não use a atual nem a em tempo real).";
-  if (!draft.paymentMethod) return "Qual a forma de pagamento? *Pix*, *dinheiro*, *crédito* ou *débito*?";
+  if (!draft.paymentMethod) return `Qual a forma de pagamento? ${paymentOptionsText(draft.acceptedPayments ?? acceptedPayments(null))}?`;
   const items = draft.cart.map((i) => `${i.quantity}x ${cartLabel(i)}`).join(", ");
   const where = draft.type === "DELIVERY" ? `Entrega em ${formatAddress(draft.address)}` : "Retirada no balcão";
   return `Confere aí: *${items}* — ${where}. Taxa de entrega ${brl(effectiveFeeCents(draft) ?? 0)}. *Total: ${brl(draftTotal(draft))}* no ${PAYMENT_LABEL[draft.paymentMethod] ?? draft.paymentMethod}. *Posso confirmar?* 😊`;
@@ -993,12 +1017,7 @@ function nextStepPrompt(draft: OrderDraft): string {
 const ASKS_FULFILLMENT_RE = /\b(entrega|retirada|retirar|buscar)\b[^.?!]*\bou\b[^.?!]*\b(entrega|retirada|retirar|buscar|retira)\b[^.?!]*\?/i;
 const ASKS_PAYMENT_RE = /(forma de pagamento|\bpix\b[^.?!]*\bou\b[^.?!]*(dinheiro|cart|cr[ée]dito|d[ée]bito)|vai pagar|como (vai|quer) pagar)[^.?!]*\?/i;
 const MENTIONS_FULFILLMENT_RE = /entreg|retir|busc|troc|mud|local|endere/i;
-const MENTIONS_PAYMENT_RE = /pagar|pagamento|pix|dinheiro|cart[aã]o|cr[ée]dito|d[ée]bito|troco|troc|mud/i;
-
-/** Pedido com itens, tipo (e pino, na entrega) e pagamento definidos, ainda sem finalize: só falta o "Posso confirmar?". */
-function isReadyToConfirm(draft: OrderDraft): boolean {
-  return draft.cart.length > 0 && !!draft.type && !!draft.paymentMethod && !draft.finalizedOrderId && (draft.type === "PICKUP" || draft.address?.lat != null);
-}
+const MENTIONS_PAYMENT_RE = /pagar|pagamento|\bvale\b|\bvr\b|pix|dinheiro|cart[aã]o|cr[ée]dito|d[ée]bito|troco|troc|mud/i;
 
 /**
  * Trava final: o Redator às vezes pergunta de novo o que o cliente já respondeu ("entrega ou retirada?" depois de
@@ -1225,14 +1244,14 @@ async function runFinalize(
   }
   const isPickup = draft.type === "PICKUP";
   const paymentNote = isPickup
-    ? draft.paymentMethod === "CREDIT" || draft.paymentMethod === "DEBIT"
+    ? isCardPayment(draft.paymentMethod)
       ? "O pagamento é feito AQUI NO BALCÃO, na retirada, na maquininha — diga isso e NÃO peça pra pagar agora."
       : draft.paymentMethod === "CASH"
         ? "O pagamento em dinheiro é feito AQUI NO BALCÃO, na retirada — diga isso."
         : draft.paymentMethod === "PIX"
           ? "O Pix é pago AQUI NO BALCÃO, na retirada — diga isso."
           : ""
-    : draft.paymentMethod === "CREDIT" || draft.paymentMethod === "DEBIT"
+    : isCardPayment(draft.paymentMethod)
       ? "O pagamento no cartão é feito NA ENTREGA, na maquininha do entregador — diga isso claramente e NÃO peça pra pagar agora."
       : draft.paymentMethod === "CASH"
         ? "O pagamento é em dinheiro na entrega/retirada — diga isso."
@@ -1275,6 +1294,7 @@ export async function handleAiConversation(
       aiPipelineV2Enabled: boolean;
       sodaRules?: unknown;
       botExtras?: unknown;
+      paymentMethods: string;
       acceptsDineIn: boolean;
     };
     businessHours: { weekday: number; openTime: string; closeTime: string; closed?: boolean }[];
@@ -1337,6 +1357,8 @@ export async function handleAiConversation(
 
   const draft = data.draft;
   draft.minFeeByProduct = await loadMinFeeByProduct(tenantId);
+  const accepted = acceptedPayments(tenant.settings.paymentMethods);
+  draft.acceptedPayments = accepted;
   // Pino de localização que o rascunho tinha quando ESTA execução começou (ver adoptConcurrentLocation).
   const pinAtStart = pinKey(draft.address);
   // Quadra escrita pelo cliente (ou dentro do endereço de um link de mapa que ele colou): guardada pro pedido.
@@ -1351,7 +1373,7 @@ export async function handleAiConversation(
   // Recusa explícita com carrinho aberto ("hoje não", "deixa quieto"): limpa o carrinho e para de insistir. Sem isso o bot
   // seguia pedindo pagamento e os lembretes automáticos continuavam chegando pra quem já tinha dito que não.
   if (!draft.finalizedOrderId && draft.cart.length > 0 && isDecline(text) && !(await getActiveOrdersText(tenantId, phone))) {
-    Object.assign(draft, { cart: [], type: undefined, address: undefined, deliveryFeeCents: undefined, deliveryDistanceKm: undefined, paymentMethod: undefined, paymentSplitNote: undefined, deliveryRef: undefined, pendingComboPick: undefined, offeredRepeat: undefined });
+    Object.assign(draft, { cart: [], type: undefined, address: undefined, deliveryFeeCents: undefined, deliveryDistanceKm: undefined, paymentMethod: undefined, paymentSplitNote: undefined, deliveryRef: undefined, pendingComboPick: undefined, offeredRepeat: undefined, noPinTries: undefined, typedAddress: undefined });
     const reply = "Tudo bem! Se mudar de ideia é só chamar 🍔";
     data.history = [...data.history, { role: "user", content: text }, { role: "assistant", content: reply }];
     await prisma.chatSession.update({ where: { id: session.id }, data: { state: "AI_CONVO", data: JSON.stringify(data) } });
@@ -1406,7 +1428,7 @@ export async function handleAiConversation(
     } else {
       if (split && !draft.paymentSplitNote) {
         draft.paymentSplitNote = split.note;
-        draft.paymentMethod ??= split.main;
+        if ((accepted as string[]).includes(split.main)) draft.paymentMethod ??= split.main;
       }
       if (deliveryRef && !draft.deliveryRef?.includes(deliveryRef)) draft.deliveryRef = [draft.deliveryRef, deliveryRef].filter(Boolean).join(" | ");
     }
@@ -1475,6 +1497,21 @@ export async function handleAiConversation(
       }
       const msg = err instanceof Error ? err.message : "Não consegui calcular a entrega pra essa localização.";
       return [`😕 ${msg}\nPode me mandar a localização de novo? (📎 → Localização → escolha o ponto da casa no mapa — localização FIXA, não a atual nem a em tempo real)`];
+    }
+  }
+
+  // Entrega sem pino: na 2ª tentativa de seguir só por texto, chama um atendente em vez de pedir a localização pra sempre.
+  const waitingPin = !draft.finalizedOrderId && draft.cart.length > 0 && draft.type !== "PICKUP" && draft.address?.lat == null && !draft.rejectedPin;
+  if (waitingPin && !isPickupMessage(ownText) && isNoPinAttempt(ownText, draft.noPinTries ?? 0)) {
+    draft.noPinTries = (draft.noPinTries ?? 0) + 1;
+    if (looksLikeWrittenAddress(ownText)) draft.typedAddress = ownText.slice(0, 200);
+    if (draft.noPinTries >= NO_PIN_TRIES_BEFORE_HANDOFF) {
+      const cart = draft.cart.map((i) => `${i.quantity}x ${cartLabel(i)}`).join(", ");
+      const reply = await handleNoPinHandoff(tenantId, phone, pushName, { cart, typed: draft.typedAddress ?? ownText });
+      draft.noPinTries = 0;
+      data.history = [...data.history, { role: "user", content: text }, { role: "assistant", content: reply }];
+      await prisma.chatSession.update({ where: { id: session.id }, data: { state: "AI_CONVO", data: JSON.stringify(data) } });
+      return [reply];
     }
   }
 
@@ -1626,18 +1663,23 @@ export async function handleAiConversation(
     inputSchema: z.object({
       productId: z.string().describe("O id do produto, exatamente como aparece no cardápio."),
       quantity: z.number().int().min(0).max(50).describe("Quantidade desejada; 0 remove o item."),
-      notes: z.string().max(200).nullable().describe("Observação livre do cliente sobre o item (ex.: sem cebola). null se não houver."),
+      notes: z.string().max(200).nullable().describe("Observação do cliente sobre o item (ex.: sem cebola; REFRI: 1 Coca-Cola e 1 Guaraná). Substitui a observação anterior, então escreva sempre a completa. null se não houver."),
     }),
-    run: async ({ productId, quantity, notes: rawNotes }) => {
+    run: async ({ productId, quantity, notes }) => {
       if (storeBlocked && quantity > 0) throw new Error(blockedToolMessage(tenant.settings, tenant.businessHours));
-      // Sem regras de refri configuradas, marca nunca vai pra observação do item (a loja decide pelo
-      // estoque) — a IA já anotou "trocar por Coca" aqui e depois o pedido saiu com outra marca. Com regras
-      // (sodaRules) a marca é uma escolha real do cliente e pode ir em notes (avulso) ou set_combo_soda (combo).
-      const notes = !sodaRules && rawNotes && SODA_BRAND_RE.test(rawNotes) ? null : rawNotes;
       const product = await prisma.product.findFirst({ where: { id: productId, tenantId, available: true } });
       if (!product) throw new Error("Esse item não está disponível no cardápio.");
       const price = product.promoPriceCents ?? product.priceCents;
       const existing = draft.cart.find((i) => i.productId === productId);
+      // Trava contra combo errado: o cliente escreveu "2 xtudo+ refrigerante 1L" e a IA já pôs "2 X Bacon + refrigerante 1L".
+      // Se a mensagem cita com clareza OUTRO combo e não cita o escolhido, devolve o id certo pra IA refazer.
+      if (quantity > 0 && !existing && product.name.includes("+") && !messageMentionsCombo(text, product.name)) {
+        const combos = await prisma.product.findMany({ where: { tenantId, available: true, name: { contains: "+" } }, select: { id: true, name: true } });
+        const cited = comboMentioned(text, combos);
+        if (cited && cited.id !== product.id) {
+          throw new Error(`O cliente pediu "${cited.name}" (id="${cited.id}"), não "${product.name}". Nada foi adicionado: refaça com o id do combo que ele pediu.`);
+        }
+      }
       // Sempre devolve o carrinho INTEIRO: antes "Removido: X" voltava mesmo quando X nem estava no
       // carrinho, a IA achava que tinha trocado o combo e o pedido seguia com os dois (R$140 em vez de R$90).
       const cartNow = () => (draft.cart.length > 0 ? draft.cart.map((i) => `${i.quantity}x ${cartLabel(i)}`).join(", ") : "vazio");
@@ -1713,7 +1755,10 @@ export async function handleAiConversation(
       const line = draft.cart.find((i) => i.productId === productId);
       if (!line) throw new Error("Esse item não está no carrinho — adicione antes com update_cart_item.");
       const product = await prisma.product.findFirst({ where: { id: productId, tenantId }, select: { category: { select: { name: true } } } });
-      if (!/hamb|combo|lanche/i.test(product?.category.name ?? "")) throw new Error("Adicional só vale em hambúrguer e combo.");
+      // Bloqueia o que claramente não é lanche: exigir "hambúrguer/combo" no nome recusava categorias como "Smash Burgers".
+      const category = product?.category.name ?? "";
+      const isSnack = /hamb|burg|combo|lanche/i.test(category);
+      if (!isSnack && /bebida|refri|drink|suco|cerveja|por[cç]|acompanha|sobremesa|doce/i.test(category)) throw new Error("Adicional só vale em hambúrguer e combo.");
       const option = findExtra(extras, rawExtra);
       if (!option) throw new Error(`Esse adicional não existe. Opções: ${extras.map((e) => `${e.name} (${brl(e.priceCents)})`).join(", ")}. Diga isso ao cliente.`);
       if (unit !== null && unit > line.quantity) throw new Error(`Esse item tem só ${line.quantity} unidade(s) — não existe a unidade ${unit}.`);
@@ -1782,10 +1827,13 @@ export async function handleAiConversation(
     name: "set_payment_method",
     description: "Define a forma de pagamento do pedido.",
     inputSchema: z.object({
-      method: z.enum(["PIX", "CASH", "CREDIT", "DEBIT"]),
+      method: z.enum(BOT_PAYMENT_METHODS).describe("VR = vale-refeição, VA = vale-alimentação."),
       changeForCents: z.number().int().min(0).nullable().describe("Troco para quanto, em centavos, só pra CASH. null se não precisar de troco."),
     }),
     run: async ({ method, changeForCents }) => {
+      if (!accepted.includes(method)) {
+        throw new Error(`A loja NÃO aceita ${PAYMENT_LABEL[method]}. Diga isso ao cliente e ofereça: ${accepted.map((m) => PAYMENT_LABEL[m]).join(", ")}.`);
+      }
       draft.paymentMethod = method;
       draft.changeForCents = changeForCents ?? undefined;
       return `Forma de pagamento definida: ${method}.`;
@@ -1957,7 +2005,7 @@ export async function handleAiConversation(
       .filter((b) => !text.includes(b.slice(0, 40)) && !/^(📍|🖼️|🎤 Áudio recebido)/.test(b));
     // Forma de pagamento que o cliente já disse durante o atendimento da equipe: registra antes de a IA responder.
     if (lines.length > 0 && !draft.finalizedOrderId && draft.cart.length > 0 && !draft.paymentMethod) {
-      const spoken = extractPayment(lines.join(" "));
+      const spoken = extractPayment(lines.join(" "), accepted);
       if (spoken) draft.paymentMethod = spoken;
     }
     if (lines.length > 0) unseenByBot = `\n\nO CLIENTE também escreveu enquanto a equipe atendia (você não tinha visto; já considere isso, não pergunte de novo o que ele já respondeu): ${lines.map((l) => `"${l}"`).join(" | ")}`;
@@ -1967,7 +2015,7 @@ export async function handleAiConversation(
     : "";
   // Pipeline V2 (atrás de flag por tenant): o Executor abaixo funciona IGUAL ao V1 (decide por
   // ferramentas e escreve um rascunho de resposta). Depois, o Redator (redator.service.ts,
-  // Sonnet, com o cardápio em mãos) confere esse rascunho contra o cardápio e as ações que de
+  // Haiku, com o cardápio em mãos) confere esse rascunho contra o cardápio e as ações que de
   // fato rodaram, corrige o que estiver errado e reescreve com cara de atendente humano.
   // Pedir pro Executor escrever "só uma anotação interna" foi testado e não funciona: o prompt
   // fixo dele manda escrever a resposta ao cliente e o Haiku ignorava a instrução extra.
@@ -1993,7 +2041,7 @@ export async function handleAiConversation(
   const system: Anthropic.Beta.Messages.BetaTextBlockParam[] = [
     {
       type: "text",
-      text: buildStaticSystemBlock(tenant.name, catalog, hours, storeAddress, generalDeliveryInfo, tenant.settings.acceptsDineIn, sodaPolicy, extrasPolicy),
+      text: buildStaticSystemBlock(tenant.name, catalog, hours, storeAddress, generalDeliveryInfo, tenant.settings.acceptsDineIn, sodaPolicy, extrasPolicy, buildPaymentPolicyText(accepted)),
       // 1 hora (não os 5 min padrão): o Sonnet só roda nas mensagens que mexem no carrinho, com intervalos maiores que 5 min,
       // e cada chamada reescrevia ~10 mil tokens do prompt fixo (1,25x o preço) — mais da metade do gasto do dia era escrita de cache.
       cache_control: { type: "ephemeral", ttl: "1h" },
@@ -2022,7 +2070,7 @@ export async function handleAiConversation(
   const startRunner = (model: string, messages: Msg[]) =>
     getAnthropicClient().beta.messages.toolRunner({
       model,
-      max_tokens: 500,
+      max_tokens: 700,
       max_iterations: MAX_ITERATIONS,
       // O modelo pensa por padrão e isso só gasta tempo/tokens aqui — a decisão é por ferramentas.
       thinking: { type: "disabled" },
@@ -2100,7 +2148,7 @@ export async function handleAiConversation(
   // Pagamento dito pelo cliente e não registrado pela IA: registra por código (senão o pedido
   // nunca fica "completo" e a IA fica perguntando de novo até o cliente desistir).
   if (!draft.finalizedOrderId && draft.cart.length > 0 && draft.type && !draft.paymentMethod) {
-    const pm = extractPayment(text);
+    const pm = extractPayment(text, accepted);
     if (pm) draft.paymentMethod = pm;
   }
 
@@ -2130,7 +2178,6 @@ export async function handleAiConversation(
     try {
       const turnActions = extractTurnActions(turnMessages);
       const customerMessage = text.trim() || (image ? "(o cliente enviou uma imagem)" : location ? "(o cliente enviou a localização)" : "");
-      const redatorModel = pickRedatorModel({ turnActions, customerMessage, image: redatorImage, draftReply: texts.join("\n"), readyToConfirm: isReadyToConfirm(draft) });
       const composed = await composeReply({
         tenantName: tenant.name,
         catalogText: catalog,
@@ -2139,8 +2186,8 @@ export async function handleAiConversation(
           `Horários de funcionamento:\n${hours}`,
           `Consumo no local: ${tenant.settings.acceptsDineIn ? "SIM, a loja tem mesas e o cliente pode comer lá, além de entrega e retirada" : "NÃO, só entrega e retirada para viagem"}`,
           `Entrega: ${generalDeliveryInfo}`,
-          "Pagamento (Pix, cartão de crédito/débito e dinheiro): feito na entrega ou na retirada, direto com o entregador ou no balcão. A chave Pix só é enviada pelo sistema se o cliente pedir pra pagar na hora — nunca prometa mandar a chave.",
-          sodaPolicy ?? "Refrigerante: a marca/sabor depende do estoque do dia; a loja manda o que tiver.",
+          `${buildPaymentPolicyText(accepted)} O pagamento é feito na entrega ou na retirada, direto com o entregador ou no balcão. A chave Pix só é enviada pelo sistema se o cliente pedir pra pagar na hora — nunca prometa mandar a chave.`,
+          sodaPolicy ?? DEFAULT_SODA_RULES,
           ...(extrasPolicy ? [extrasPolicy] : []),
           "Promoção: os COMBOS do cardápio SÃO as promoções da loja — nunca diga que não tem promoção.",
           "Aviso de entrega: a EQUIPE avisa o cliente pelo WhatsApp quando o pedido sai pra entrega e quando o entregador chega. Só diga que o entregador saiu/está a caminho se o ESTADO mostrar esse status.",
@@ -2156,7 +2203,6 @@ export async function handleAiConversation(
         previousBotReply: prevAssistantText,
         isFirstReply: firstTurn,
         image: redatorImage,
-        model: redatorModel,
       });
       // O Redator já escreveu pro cliente a própria conferência ("o estado mostra...", "como diz o rascunho"):
       // tira essas frases; se não sobrar nada, vale o rascunho do Executor.
@@ -2186,7 +2232,9 @@ export async function handleAiConversation(
   // localização e promete taxa/tempo na hora, que é o que fecha mais rápido.
   // A abertura de anúncio é só do PRIMEIRO contato (mensagem pré-preenchida) — no meio de uma conversa
   // ("quero o de 65" depois de ver o cardápio) a resposta normal da IA é a certa, sem repetir boas-vindas.
-  if (firstTurn && cartWasEmpty && draft.cart.length > 0 && !draft.type && replies.length === 1 && replies[0].length < 240 && /entrega/i.test(replies[0]) && /retirad/i.test(replies[0])) {
+  // Com adicional pendente a resposta da IA fica: a abertura pronta não falaria dele e o cliente acharia que foi ignorado.
+  const pendingExtra = draft.cart.some((i) => i.notes?.includes("PEDIU ADICIONAL"));
+  if (firstTurn && cartWasEmpty && draft.cart.length > 0 && !pendingExtra && !draft.type && replies.length === 1 &&replies[0].length < 240 && /entrega/i.test(replies[0]) && /retirad/i.test(replies[0])) {
     const intro = await buildAdIntro(tenantId, tenant.name, draft);
     if (showClosedNotice) {
       intro.head = `${storeClosedNotice(tenant.settings, tenant.businessHours)}\n\n${intro.head}`;
@@ -2196,13 +2244,13 @@ export async function handleAiConversation(
 
 ${intro.tail}`;
     replies = [fullText];
-    if (intro.imageUrl) {
-      // Ordem: apresentação → foto → convite à localização (o convite sai como a resposta normal, por último).
+    if (intro.imageUrls.length > 0) {
+      // Ordem: apresentação → foto(s) → convite à localização (o convite sai como a resposta normal, por último).
       try {
         const instance = instanceNameFor(tenantId);
         await waTransport.sendText(instance, phone, intro.head);
         await recordOutboundMessage(tenantId, phone, intro.head, { senderType: "BOT" });
-        await waTransport.sendImage(instance, phone, intro.imageUrl, "");
+        for (const url of intro.imageUrls) await waTransport.sendImage(instance, phone, url, "");
         await recordOutboundMessage(tenantId, phone, `🖼️ Foto enviada: ${intro.imageName ?? "lanche"}`, { senderType: "BOT" });
         replies = [intro.tail];
       } catch (err) {
@@ -2360,8 +2408,9 @@ Te esperamos! 🍔`;
     replies = [nextStepPrompt(draft)];
   }
 
-  // A guarda "nunca prometa marca" só vale pras lojas sem regras de refri: com sodaRules a marca é opção real.
-  replies = (sodaRules ? replies : guardSodaBrand(text, replies, nextStepPrompt(draft))).map(neutralizeTone).map(boldConfirmationAsk);
+  // A guarda "não prometa marca" só vale pra marca que não está no cardápio, em loja sem regras de refri.
+  const guardBrand = !sodaRules && asksUnlistedSoda(text, catalog);
+  replies = (guardBrand ? guardSodaBrand(text, replies, nextStepPrompt(draft)) : replies).map(neutralizeTone).map(boldConfirmationAsk);
 
   // O histórico guarda o rascunho da IA; se o cliente recebeu outra coisa (guardas, Redator, abertura
   // de anúncio), o próximo turno precisa partir do que foi dito de verdade — uma mentira do rascunho

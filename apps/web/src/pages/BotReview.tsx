@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ExternalLink, ShieldCheck } from "lucide-react";
 import { api } from "../lib/api";
-import { formatPhoneBR, timeAgo } from "../lib/format";
+import { formatPhoneDisplay, timeAgo } from "../lib/format";
 import { Badge, Card, EmptyState, PageHeader, Skeleton } from "../components/ui";
 
 type FlagKey = "FREE_CLAIM" | "HUMAN_CORRECTED" | "ORDER_CHANGE" | "LOOP" | "NO_TEXT_REPLY" | "UNANSWERED";
@@ -110,7 +110,7 @@ export function BotReviewPage() {
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <p className="truncate text-sm font-semibold">{it.name}</p>
-                    <p className="text-xs text-surface-400">{formatPhoneBR(it.phone.replace(/^55/, ""))}</p>
+                    <p className="text-xs text-surface-400">{formatPhoneDisplay(it.phone)}</p>
                   </div>
                   <span className="shrink-0 text-xs text-surface-400">{timeAgo(it.lastAt)}</span>
                 </div>

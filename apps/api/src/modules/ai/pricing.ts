@@ -15,7 +15,10 @@ interface ModelPricing {
 }
 
 const PRICING_TABLE: { match: (model: string) => boolean; pricing: ModelPricing }[] = [
+  // Os mais específicos primeiro. Haiku 5.5: preço de prompt até 100 mil tokens (o bot fica bem abaixo).
+  { match: (m) => m.includes("haiku-5-5"), pricing: { inputPerMTokCents: 10, outputPerMTokCents: 50, cachedInputPerMTokCents: 1 } },
   { match: (m) => m.includes("haiku"), pricing: { inputPerMTokCents: 100, outputPerMTokCents: 500, cachedInputPerMTokCents: 10 } },
+  { match: (m) => m === "claude-sonnet-5", pricing: { inputPerMTokCents: 200, outputPerMTokCents: 1000, cachedInputPerMTokCents: 20 } },
   { match: (m) => m.includes("sonnet"), pricing: { inputPerMTokCents: 300, outputPerMTokCents: 1500, cachedInputPerMTokCents: 30 } },
   { match: (m) => m.includes("opus"), pricing: { inputPerMTokCents: 1500, outputPerMTokCents: 7500, cachedInputPerMTokCents: 150 } },
 ];
@@ -41,6 +44,19 @@ export interface TokenUsage {
  * melhor não gravar um custo inventado do que gravar um número errado.
  */
 export function estimateCostCents(model: string, usage: TokenUsage): number | null {
+  const micros = estimateCostMicros(model, usage);
+  return micros === null ? null : Math.round(micros / MICROS_PER_CENT);
+}
+
+/** 1 centavo de dólar = 10.000 micro-dólares (milionésimos de dólar). */
+export const MICROS_PER_CENT = 10_000;
+
+/**
+ * Mesmo cálculo em micro-dólares (milionésimos de dólar). Existe porque uma
+ * chamada do Haiku 5.5 custa menos de meio centavo e arredondava pra zero em
+ * centavos inteiros — somando o dia inteiro, o custo real sumia do relatório.
+ */
+export function estimateCostMicros(model: string, usage: TokenUsage): number | null {
   const pricing = pricingFor(model);
   if (!pricing) {
     console.warn(`[ai/pricing] modelo desconhecido na tabela de preço, custo não calculado: ${model}`);
@@ -55,5 +71,5 @@ export function estimateCostCents(model: string, usage: TokenUsage): number | nu
     (cacheCreation1h / 1_000_000) * pricing.inputPerMTokCents * 2 +
     (cacheRead / 1_000_000) * pricing.cachedInputPerMTokCents +
     (usage.outputTokens / 1_000_000) * pricing.outputPerMTokCents;
-  return Math.round(cost);
+  return Math.round(cost * MICROS_PER_CENT);
 }

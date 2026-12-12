@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ExternalLink, Users } from "lucide-react";
 import { api } from "../lib/api";
-import { formatPhoneBR, ORDER_STATUS_LABELS, timeAgo } from "../lib/format";
+import { formatPhoneDisplay, ORDER_STATUS_LABELS, timeAgo } from "../lib/format";
 import { Badge, Card, EmptyState, PageHeader, Skeleton } from "../components/ui";
 
 type Stage = "ORDERED" | "OUT_OF_AREA" | "HUMAN" | "GHOSTED" | "BUILDING" | "ASKING";
@@ -121,7 +121,7 @@ export function LeadsPage() {
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <p className="truncate text-sm font-semibold">{l.name}</p>
-                  <p className="text-xs text-surface-400">{formatPhoneBR(l.phone.replace(/^55/, ""))}</p>
+                  <p className="text-xs text-surface-400">{formatPhoneDisplay(l.phone)}</p>
                 </div>
                 <span className="shrink-0 text-xs text-surface-400">{timeAgo(l.lastAt)}</span>
               </div>

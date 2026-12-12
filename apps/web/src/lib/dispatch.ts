@@ -1,5 +1,5 @@
 import type { Order } from "../types";
-import { brl, formatPhoneBR, PAYMENT_LABELS } from "./format";
+import { brl, formatPhoneDisplay, PAYMENT_LABELS } from "./format";
 import { wazeUrl, type RoutePoint } from "./route";
 
 export interface DispatchStop {
@@ -45,7 +45,7 @@ export function buildDispatchMessage(storeName: string, stops: DispatchStop[], r
     .map(({ order, point }, i) => {
       const place = placeLabel(order);
       const lines = [
-        `*${i + 1}) Pedido #${order.number}* — ${order.customer?.name ?? "Cliente"}${order.customer?.phone ? ` · ${formatPhoneBR(order.customer.phone)}` : ""}`,
+        `*${i + 1}) Pedido #${order.number}* — ${order.customer?.name ?? "Cliente"}${order.customer?.phone ? ` · ${formatPhoneDisplay(order.customer.phone)}` : ""}`,
         place ? `📍 ${place}${order.addressComplement ? ` — ${order.addressComplement}` : ""}` : order.addressComplement ? `📍 ${order.addressComplement}` : "",
         collectLine(order),
         point ? `Waze: ${wazeUrl(point)}` : "⚠️ Sem pino — confirmar o endereço com o cliente",

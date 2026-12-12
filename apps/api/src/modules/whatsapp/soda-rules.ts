@@ -2,9 +2,21 @@ import * as z from "zod/v4";
 
 /**
  * Regras de refrigerante da loja (TenantSettings.sodaRules): quais marcas existem em cada tamanho e
- * quanto a marca "especial" soma no combo. Sem essa configuração o bot segue a regra antiga (nunca
- * promete marca — a loja manda o que tiver no estoque).
+ * quanto a marca "especial" soma no combo. Sem essa configuração vale DEFAULT_SODA_RULES: marca que está no
+ * cardápio é produto normal, e o sabor escolhido pro combo vai anotado no pedido.
  */
+
+export const DEFAULT_SODA_RULES = `REFRIGERANTE E BEBIDAS:
+- Bebida que está no CARDÁPIO com a marca no nome (ex.: "Coca-Cola Lata") é um produto normal: registre com update_cart_item, sem ressalva nenhuma sobre estoque ou marca.
+- Não pergunte o sabor do refrigerante de um combo. Se o cliente escolher, registre em notes do combo TODOS os sabores numa observação só (ex.: "REFRI: 1 Coca-Cola e 1 Guaraná") e diga que anotou a preferência.
+- Se ele pedir uma marca que não aparece em lugar nenhum do CARDÁPIO, não prometa: diga que a marca depende do estoque do dia e siga o pedido.`;
+
+const SODA_BRAND_PATTERNS = [/\bcoca\b|coca-?cola|coquinha/i, /pepsi/i, /fanta/i, /sprite/i, /guaran[aá]/i, /sukita/i, /dolly/i];
+
+/** O cliente citou alguma marca de refrigerante que não aparece em lugar nenhum do cardápio da loja? */
+export function asksUnlistedSoda(customerText: string, catalogText: string): boolean {
+  return SODA_BRAND_PATTERNS.some((re) => re.test(customerText) && !re.test(catalogText));
+}
 
 export type SodaSize = "lata" | "1L" | "2L";
 

@@ -126,13 +126,34 @@ export async function handleHumanRequest(tenantId: string, phone: string, pushNa
     `🙋 *Cliente pediu um ATENDENTE*\n👤 ${pushName || "Cliente"}\n📱 ${phone}\n💬 ${waLink(phone)}\n${order ? orderLine(order) + "\n" : ""}🗨️ ${context || `"${text.slice(0, 160)}"`}\n\n⏸️ O bot ficou calado nessa conversa por 2h — responda direto pelo WhatsApp.`,
   );
   if (!sent) return null;
+  await pauseBot(tenantId, phone);
+  return ["Claro! 🙏 Já chamei um atendente da equipe pra falar com você por aqui — ele responde assim que puder."];
+}
+
+/** Bot fica calado nessa conversa enquanto a equipe atende. */
+async function pauseBot(tenantId: string, phone: string): Promise<void> {
   const until = new Date(Date.now() + HUMAN_PAUSE_MS);
   await prisma.chatSession.upsert({
     where: { tenantId_phone: { tenantId, phone } },
     update: { botPausedUntil: until },
     create: { tenantId, phone, state: "AI_CONVO", data: "{}", botPausedUntil: until },
   });
-  return ["Claro! 🙏 Já chamei um atendente da equipe pra falar com você por aqui — ele responde assim que puder."];
+}
+
+/**
+ * Cliente de entrega que não manda a localização (escreve o endereço ou diz que não consegue): chama um atendente.
+ * Sem número de alerta configurado o bot NÃO se cala (ninguém seria avisado) e oferece a retirada como saída.
+ */
+export async function handleNoPinHandoff(tenantId: string, phone: string, pushName: string | undefined, order: { cart: string; typed: string }): Promise<string> {
+  const sent = await alertTeam(
+    tenantId,
+    `📍 *Cliente não conseguiu mandar a LOCALIZAÇÃO*\n👤 ${pushName || "Cliente"}\n📱 ${phone}\n💬 ${waLink(phone)}\n🛒 ${order.cart}\n✏️ Escreveu: "${order.typed.replace(/\n/g, " ").slice(0, 200)}"\n\nConfirme o endereço e a taxa com ele. ⏸️ O bot ficou calado nessa conversa por 2h.`,
+  );
+  if (!sent) {
+    return "Sem a 📍 localização eu não consigo calcular a taxa de entrega. Se não der pra mandar, você pode *retirar aqui na loja* 🍔 — é só me dizer *retirada*.";
+  }
+  await pauseBot(tenantId, phone);
+  return "Sem problema! 🙏 Já chamei um atendente da equipe pra confirmar seu endereço por aqui. Seu pedido está anotado.";
 }
 
 // ── Cliente desistiu do carrinho ───────────────────────────────────────────────
@@ -219,8 +240,12 @@ const METHOD_WORDS: [string, RegExp][] = [
   ["CASH", /\bdinheiro\b|\bem esp[eé]cie\b/i],
   ["CREDIT", /\bcr[eé]dito\b/i],
   ["DEBIT", /\bd[eé]bito\b/i],
+  ["VR", /\bvr\b|\b(vale|ticket|t[ií]quete)[\s-]*(de\s+)?refei[cç][aã]o/i],
+  ["VA", /\b(vale|ticket|t[ií]quete)[\s-]*(de\s+)?alimenta[cç][aã]o/i],
   ["CARD", /\bcart[aã]o\b/i],
 ];
+/** "cartão refeição" é um vale só, não "cartão + vale". */
+const VOUCHER_CARD_RE = /\bcart[aã]o[\s-]*(de\s+)?(?=refei|alimenta)/gi;
 const SPLIT_JOINER_RE = /\b(e|mais|resto|restante|metade|parte|outro|outra|o outro|a outra)\b|\+|\d/i;
 
 /** "20 no dinheiro e o resto no pix", "metade pix metade cartão", "pix e dinheiro": 2+ formas numa frase que não é pergunta. */
@@ -249,7 +274,8 @@ export function extractSplitAmounts(text: string): string | null {
 function detectSplitInLine(line: string): { main: string; note: string } | null {
   const t = line.replace(/\s+/g, " ").trim();
   if (t.length === 0 || t.length > 160 || t.includes("?")) return null;
-  const found = METHOD_WORDS.map(([method, re]) => ({ method, at: t.search(re) }))
+  const normalized = t.replace(VOUCHER_CARD_RE, "vale ");
+  const found = METHOD_WORDS.map(([method, re]) => ({ method, at: normalized.search(re) }))
     .filter((f) => f.at >= 0)
     .sort((a, b) => a.at - b.at);
   const family = (m: string) => (m === "CREDIT" || m === "DEBIT" || m === "CARD" ? "CARD" : m);

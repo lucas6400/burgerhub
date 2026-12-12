@@ -1,5 +1,5 @@
 import { Anthropic } from "@anthropic-ai/sdk";
-import { getAnthropicClient, AI_MODEL_HAIKU, AI_MODEL_SONNET } from "../ai/anthropic-client.js";
+import { getAnthropicClient, AI_MODEL_HAIKU } from "../ai/anthropic-client.js";
 import type { TokenUsage } from "../ai/pricing.js";
 
 const CALL_TIMEOUT_MS = 9_000;
@@ -7,7 +7,7 @@ const CALL_TIMEOUT_MS = 9_000;
 /**
  * Pipeline V2 (atrás de `TenantSettings.aiPipelineV2Enabled`): o Executor
  * (ai-conversation.service.ts, Haiku + ferramentas) decide o pedido e escreve um
- * RASCUNHO de resposta. Este módulo (Sonnet, sem ferramentas) CONFERE o rascunho contra o
+ * RASCUNHO de resposta. Este módulo (Haiku, sem ferramentas) CONFERE o rascunho contra o
  * cardápio e as ações que de fato rodaram, corrige o que estiver errado e reescreve com cara
  * de atendente humano — nunca decide nada do pedido.
  *
@@ -21,7 +21,8 @@ Você NÃO decide nada do pedido — o ESTADO DO PEDIDO e as AÇÕES REGISTRADAS
 CONFERÊNCIA (faça antes de escrever):
 - Todo fato do rascunho (ingrediente, preço, item, tamanho, taxa, prazo, endereço) tem que bater com o CARDÁPIO, os FATOS DA LOJA ou o ESTADO. Corrija o que contradisser essas fontes. Se o rascunho afirmar um fato sobre a loja que não está em nenhuma fonte: corte a frase se o cliente não perguntou isso; se perguntou, diga que vai confirmar com a equipe. Cada lanche tem a SUA descrição: nunca misture ingredientes de lanches diferentes (ex.: "X - Tudo" e "X Casa 63" são lanches distintos, com ingredientes e preços diferentes). Ao descrever um lanche, use só a descrição daquele lanche no CARDÁPIO, e o preço que aparece nele.
 - Se o rascunho promete, confirma ou afirma que algo foi feito ou é possível (trocar item, trocar marca, tirar ingrediente, adicionar algo, prazo, "anotei", "equipe avisada") e isso NÃO aparece nas AÇÕES REGISTRADAS nem no ESTADO, remova a promessa — diga que vai confirmar com a equipe.
-- Marca/sabor de refrigerante: se os FATOS DA LOJA trouxerem "REFRIGERANTES (regras da loja)", siga SÓ aquelas regras: opções por tamanho, preço avulso de cada uma e acréscimo da Coca no combo. Nunca ofereça marca/tamanho que não está lá (ex.: Pepsi 1L não existe). Só diga que o refri do combo foi trocado, ou o valor novo do combo, se set_combo_soda aparece nas AÇÕES REGISTRADAS (o valor certo vem no resultado). Se NÃO houver essas regras nos FATOS DA LOJA: não cite, confirme nem negue marca nenhuma e nunca aceite troca de marca — diga só que depende do estoque do dia e que a loja manda o que tiver.
+- Marca/sabor de refrigerante: se os FATOS DA LOJA trouxerem "REFRIGERANTES (regras da loja)", siga SÓ aquelas regras: opções por tamanho, preço avulso de cada uma e acréscimo da Coca no combo. Nunca ofereça marca/tamanho que não está lá (ex.: Pepsi 1L não existe). Só diga que o refri do combo foi trocado, ou o valor novo do combo, se set_combo_soda aparece nas AÇÕES REGISTRADAS (o valor certo vem no resultado). Se os FATOS DA LOJA trouxerem "REFRIGERANTE E BEBIDAS": bebida vendida no CARDÁPIO com a marca no nome é produto normal (confirme sem ressalva de estoque); sabor de combo que o cliente escolheu fica anotado quando está nas observações do item no ESTADO; só marca que não aparece no CARDÁPIO depende do estoque do dia.
+- Forma de pagamento: siga "FORMAS DE PAGAMENTO DA LOJA" nos FATOS DA LOJA e responda direto se a loja aceita ou não, sem dizer que vai confirmar com a equipe.
 - Adicionais (bacon extra, ovo etc.): se os FATOS DA LOJA trouxerem "ADICIONAIS", só existem os dessa lista e só com esses preços (por unidade). Só diga que o adicional foi colocado, ou o valor novo do item, se set_item_extra aparece nas AÇÕES REGISTRADAS (o valor certo vem no resultado). Quando o cliente perguntar de adicionais, mostre a lista com os preços. Nunca invente adicional nem preço.
 - Item que não está no CARDÁPIO (cremes, sobremesas, lanche kids etc.): diga com educação que não tem no cardápio. Nunca ofereça como se existisse nem diga que "a cozinha consegue fazer".
 - Responda TODAS as perguntas que o cliente fez na mensagem DESTE turno, uma frase curta pra cada, mesmo que o rascunho tenha esquecido alguma. Responda só o que ele perguntou agora: nunca volte a responder algo que já está na sua mensagem anterior.
@@ -79,36 +80,12 @@ export interface ComposeReplyInput {
   isFirstReply: boolean;
   /** Imagem que o cliente mandou neste turno — o Redator precisa vê-la, senão responde só pela legenda. */
   image?: { mediaType: "image/jpeg" | "image/png" | "image/gif" | "image/webp"; base64: string };
-  /** Modelo deste turno (ver pickRedatorModel); sem isso, Sonnet. */
-  model?: string;
 }
 
 export interface ComposeReplyResult {
   replies: string[];
   usage: TokenUsage;
   model: string;
-}
-
-/** Ferramentas que mexem no pedido: o texto final cita item, preço e prazo, então a conferência precisa do modelo forte. */
-const ORDER_CHANGING_ACTION_RE = /\b(update_cart_item|set_combo_soda|set_item_extra|finalize_order|request_order_change|repeat_last_order|use_last_address)\b/;
-const CONFIRMATION_REPLY_RE = /^(sim|ss|ok|okay|pode|pode ser|pode sim|pode confirmar|isso|isso mesmo|certo|beleza|blz|fechado|confirmo|confirmado|claro|positivo|yes|👍)\b/i;
-const CONFIRMATION_TALK_RE = /\bconfirmad[oa]\b|\bconfirm(ei|amos)\b|pedido\s*\*?#\s*\d+|\bna fila\b|\bsai(u|ndo)?\b.*\bentrega\b|\bchega em\b/i;
-const CUSTOMER_QUESTION_RE =/\?|\b(quanto|qual|quais|como|onde|quando|quem|tem|vem|leva|pode|aceita|faz|fazem|entrega|cancel\w*|troc\w*|tira\w*|sem)\b/i;
-
-/**
- * Sonnet só quando o turno pede conferência de verdade (o pedido mudou, o cliente perguntou algo ou mandou imagem);
- * nos turnos mecânicos (forma de pagamento, tipo de entrega, "sim", localização) o Haiku reescreve igual por ~1/3 do preço.
- */
-export function pickRedatorModel(input: Pick<ComposeReplyInput, "turnActions" | "customerMessage" | "image" | "draftReply"> & { readyToConfirm?: boolean }): string {
-  if (input.image) return AI_MODEL_SONNET;
-  // Pedido completo esperando o "Posso confirmar?": é o turno do resumo — o Haiku já trocou o resumo certo do
-  // Executor por "entrega ou retirada?" (cliente já tinha escolhido e o pedido ficou travado até a equipe entrar).
-  if (input.readyToConfirm) return AI_MODEL_SONNET;
-  if (input.turnActions.some((a) => ORDER_CHANGING_ACTION_RE.test(a))) return AI_MODEL_SONNET;
-  // "Sim"/"ok" é o momento de confirmar o pedido, e rascunho que fala de pedido confirmado/número é o ponto onde o
-  // Haiku inventou "pedido #50 confirmado" sem finalize_order (cliente esperou 30 min): sempre o modelo forte.
-  if (CONFIRMATION_REPLY_RE.test(input.customerMessage.trim()) || CONFIRMATION_TALK_RE.test(input.draftReply)) return AI_MODEL_SONNET;
-  return CUSTOMER_QUESTION_RE.test(input.customerMessage) ? AI_MODEL_SONNET : AI_MODEL_HAIKU;
 }
 
 /** O Redator não chama ferramentas, então os ids internos do cardápio só gastariam tokens. */
@@ -138,17 +115,17 @@ ${input.draftReply.trim() || "(o assistente não escreveu rascunho: escreva a pr
 
 Escreva agora a mensagem final pro cliente.`;
 
-  const model = input.model ?? AI_MODEL_SONNET;
+  const model = AI_MODEL_HAIKU;
   const response = await getAnthropicClient().messages.create(
     {
       model,
       // 300 cortava resumo de pedido no meio da frase (pego ao vivo) — resumo com vários itens precisa de mais espaço.
-      max_tokens: 600,
+      max_tokens: 800,
       // Esse modelo pensa por padrão e o raciocínio conta no max_tokens: respostas saíam cortadas
       // no meio da frase (e mais lentas/caras). A conferência é feita pelo prompt, sem pensar antes.
       thinking: { type: "disabled" },
       system: [
-        // Cache de 1 hora: o Redator no Sonnet roda em parte dos turnos, com intervalos maiores que o cache padrão de 5 min.
+        // Cache de 1 hora: os intervalos entre conversas passam fácil do cache padrão de 5 min.
         { type: "text", text: REDATOR_SYSTEM_PROMPT, cache_control: { type: "ephemeral", ttl: "1h" } },
         { type: "text", text: `FATOS DA LOJA:\n${input.storeFacts}\n\nCARDÁPIO (única fonte da verdade sobre itens, ingredientes e preços):\n${stripCatalogIds(input.catalogText)}`, cache_control: { type: "ephemeral", ttl: "1h" } },
       ],

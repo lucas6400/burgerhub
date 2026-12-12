@@ -57,13 +57,12 @@ export const env = {
   // padrão (sem IA) — nunca trava o pedido por falta de chave.
   anthropic: {
     apiKey: process.env.ANTHROPIC_API_KEY ?? "",
-    // Configurável por env var pra trocar de modelo sem deploy de código; o valor
-    // default é o que já estava hardcoded nos 3 arquivos que chamam a Anthropic.
-    modelHaiku: process.env.ANTHROPIC_MODEL_HAIKU ?? "claude-haiku-4-5",
+    // Configurável por env var pra trocar de modelo sem deploy de código.
+    modelHaiku: process.env.ANTHROPIC_MODEL_HAIKU ?? "claude-haiku-5-5",
     modelSonnet: process.env.ANTHROPIC_MODEL_SONNET ?? "claude-sonnet-5",
     // Modelo FIXO pra decidir o pedido na conversa do bot. Vazio = automático: Sonnet só nas mensagens que
     // mexem no carrinho e Haiku no resto (ver pickExecutorModel), com o Sonnet refazendo o turno se o Haiku
-    // responder sem chamar ferramenta. Fixar o Sonnet em toda mensagem custa ≈6x por resposta.
+    // responder sem chamar ferramenta. O Sonnet custa ≈20x o Haiku por token.
     modelExecutor: process.env.ANTHROPIC_MODEL_EXECUTOR ?? "",
   },
   // Google Maps Geocoding (opcional): descobre a QUADRA de um pino ("Q. 603 N") com o endereço oficial do Google, bem mais

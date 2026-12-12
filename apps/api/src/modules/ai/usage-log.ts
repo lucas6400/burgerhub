@@ -1,5 +1,5 @@
 import { prisma } from "../../lib/prisma.js";
-import { estimateCostCents, type TokenUsage } from "./pricing.js";
+import { estimateCostCents, estimateCostMicros, type TokenUsage } from "./pricing.js";
 
 export type AiUsagePurpose = "conversation_executor" | "conversation_redator" | "intent" | "receipt_vision";
 
@@ -21,6 +21,7 @@ export async function logAiUsage(tenantId: string, purpose: AiUsagePurpose, mode
         cacheCreationInputTokens: usage.cacheCreationInputTokens ?? 0,
         cacheReadInputTokens: usage.cacheReadInputTokens ?? 0,
         estimatedCostCents: estimateCostCents(model, usage) ?? 0,
+        estimatedCostMicros: estimateCostMicros(model, usage) ?? 0,
       },
     });
   } catch (err) {

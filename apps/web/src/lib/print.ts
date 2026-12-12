@@ -1,6 +1,6 @@
 import type { Order } from "../types";
 import { api } from "./api";
-import { brl, formatDateTime, formatPhoneBR, ORDER_TYPE_LABELS, PAYMENT_LABELS } from "./format";
+import { brl, formatDateTime, formatPhoneBR, formatPhoneDisplay, ORDER_TYPE_LABELS, PAYMENT_LABELS } from "./format";
 
 /** Ponte exposta pelo app desktop (Electron) — ver apps/desktop/preload.js. Ausente no navegador comum. */
 interface ElectronBridge {
@@ -228,7 +228,7 @@ export function printOrder(order: Order, tenant: PrintTenant): Promise<boolean> 
       order.customer
         ? `<div class="title">CLIENTE</div>
     <div style="font-size:14px;font-weight:bold">${esc(order.customer.name)}</div>
-    <div>${esc(formatPhoneBR(order.customer.phone))}</div>`
+    <div>${esc(formatPhoneDisplay(order.customer.phone))}</div>`
         : ""
     }
     ${

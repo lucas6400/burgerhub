@@ -2,11 +2,55 @@ export function brl(cents: number): string {
   return (cents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 }
 
+/** Número nacional brasileiro válido: DDD (11–99) + 8 dígitos fixo/antigo, ou + 9 dígitos começando em 9 (celular). */
+function isBrazilianNational(d: string): boolean {
+  if (!/^[1-9][1-9]/.test(d)) return false;
+  return d.length === 10 || (d.length === 11 && d[2] === "9");
+}
+
+type ParsedPhone = { kind: "br"; national: string } | { kind: "intl"; digits: string };
+
+/**
+ * Separa telefone brasileiro (DDD + número, com ou sem o 55) de estrangeiro. Os telefones guardados vêm de
+ * dois jeitos — do cardápio sem o 55, do WhatsApp com o 55 (ou com o DDI de outro país) —, então decidir pelo
+ * tamanho e pela forma evita tanto cortar o 55 errado quanto "abrasileirar" um número de fora.
+ */
+function parsePhone(value: string): ParsedPhone | null {
+  const raw = value.replace(/\D/g, "");
+  if (!raw) return null;
+  if (isBrazilianNational(raw)) return { kind: "br", national: raw };
+  if (raw.startsWith("55") && isBrazilianNational(raw.slice(2))) return { kind: "br", national: raw.slice(2) };
+  return { kind: "intl", digits: raw };
+}
+
+/**
+ * Telefone pra EXIBIR (nunca pra digitar): mantém o DDI e formata direito — "+55 (63) 99999-9999" pro Brasil,
+ * "+<dígitos>" pra número estrangeiro. O formatPhoneBR serve só pra máscara de campo (corta em 11 dígitos, então
+ * num número com 55 o DDD virava "(55)").
+ */
+export function formatPhoneDisplay(value: string): string {
+  const p = parsePhone(value);
+  if (!p) return "";
+  if (p.kind === "intl") return `+${p.digits}`;
+  const n = p.national;
+  return n.length === 11 ? `+55 (${n.slice(0, 2)}) ${n.slice(2, 7)}-${n.slice(7)}` : `+55 (${n.slice(0, 2)}) ${n.slice(2, 6)}-${n.slice(6)}`;
+}
+
+/** Só os dígitos com DDI ("5563999999999"; estrangeiro fica como está) — base do wa.me e do tel:. */
+export function phoneWithCountryCode(value: string): string {
+  const p = parsePhone(value);
+  if (!p) return "";
+  return p.kind === "br" ? `55${p.national}` : p.digits;
+}
+
 /** Link "wa.me" pro WhatsApp pessoal/comercial do lojista — funciona mesmo sem a API oficial conectada. */
 export function waLink(phone: string, text: string): string {
-  const digits = phone.replace(/\D/g, "");
-  const withCountryCode = digits.startsWith("55") ? digits : `55${digits}`;
-  return `https://wa.me/${withCountryCode}?text=${encodeURIComponent(text)}`;
+  return `https://wa.me/${phoneWithCountryCode(phone)}?text=${encodeURIComponent(text)}`;
+}
+
+/** Link "tel:" internacional (com +DDI) — discar um número com 55 colado no DDD sem o "+" falha em alguns aparelhos. */
+export function telLink(phone: string): string {
+  return `tel:+${phoneWithCountryCode(phone)}`;
 }
 
 export function parseBrl(value: string): number {

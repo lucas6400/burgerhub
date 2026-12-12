@@ -178,6 +178,11 @@ const settingsSchema = z.object({
   isOpenOverride: z.boolean().optional().nullable(),
   closedMessage: z.string().optional(),
   paymentMethods: z.string().optional(),
+  // Adicionais que o robô do WhatsApp pode vender (lista vazia = loja não trabalha com adicional).
+  botExtras: z
+    .array(z.object({ name: z.string().trim().min(1).max(40), priceCents: z.number().int().min(1).max(100_000) }))
+    .max(30)
+    .optional(),
   autoPrint: z.boolean().optional(),
   orderAlertPhone: z.string().optional().nullable(),
   deliveryAreasDescription: z.string().max(300).optional().nullable(),
