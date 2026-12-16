@@ -16,7 +16,7 @@ import { comboMentioned, messageMentionsCombo } from "./combo-match.js";
 import { recordOutboundMessage } from "./messages.service.js";
 import { getWhatsAppSenderFor, instanceNameFor, waTransport, type WaRawImageMessage } from "./transport.js";
 import { describeInstant, describeOpening, isStoreBlockingOrders, isStoreOpenNow, nextOpeningAfter, nowInStoreTimezone, reopeningAfterOverride } from "../../utils/storeTime.js";
-import { getAnthropicClient, AI_MODEL_HAIKU, AI_MODEL_SONNET, AI_MODEL_EXECUTOR } from "../ai/anthropic-client.js";
+import { getAnthropicClient, thinkingOffFor, AI_MODEL_HAIKU, AI_MODEL_SONNET, AI_MODEL_EXECUTOR } from "../ai/anthropic-client.js";
 import { logAiUsage, type AiUsagePurpose } from "../ai/usage-log.js";
 import type { TokenUsage } from "../ai/pricing.js";
 import { composeReply, type ComposeReplyInput } from "./redator.service.js";
@@ -2073,7 +2073,7 @@ export async function handleAiConversation(
       max_tokens: 700,
       max_iterations: MAX_ITERATIONS,
       // O modelo pensa por padrão e isso só gasta tempo/tokens aqui — a decisão é por ferramentas.
-      thinking: { type: "disabled" },
+      ...thinkingOffFor(model),
       system,
       tools,
       messages,

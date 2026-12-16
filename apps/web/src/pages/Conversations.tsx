@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Bot, Headset, MessageCircle, Send, ShoppingBag } from "lucide-react";
 import { api } from "../lib/api";
+import { pollWhileVisible } from "../lib/poll";
 import { brl, formatDateTime, ORDER_STATUS_LABELS, timeAgo } from "../lib/format";
 import { Badge, Card, EmptyState, PageHeader, Skeleton, Toggle, statusBadgeColor } from "../components/ui";
 
@@ -61,11 +62,10 @@ export function ConversationsPage() {
         .then((list) => !cancelled && setConversations(list))
         .catch(() => {});
     }
-    load();
-    const interval = setInterval(load, LIST_POLL_MS);
+    const stop = pollWhileVisible(load, LIST_POLL_MS);
     return () => {
       cancelled = true;
-      clearInterval(interval);
+      stop();
     };
   }, []);
 
@@ -79,18 +79,17 @@ export function ConversationsPage() {
         .catch(() => {});
     }
     setDetail(null);
-    load();
+    const stop = pollWhileVisible(load, DETAIL_POLL_MS);
     api.patch(`/conversations/${selectedPhone}/read`, {}).catch(() => {});
-    const interval = setInterval(load, DETAIL_POLL_MS);
     return () => {
       cancelled = true;
-      clearInterval(interval);
+      stop();
     };
   }, [selectedPhone]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ block: "nearest" });
-  }, [detail?.messages.length]);
+  }, [detail?.messages[detail.messages.length - 1]?.id]);
 
   async function sendReply() {
     const text = reply.trim();

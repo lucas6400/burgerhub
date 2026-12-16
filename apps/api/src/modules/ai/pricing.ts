@@ -18,6 +18,8 @@ const PRICING_TABLE: { match: (model: string) => boolean; pricing: ModelPricing 
   // Os mais específicos primeiro. Haiku 5.5: preço de prompt até 100 mil tokens (o bot fica bem abaixo).
   { match: (m) => m.includes("haiku-5-5"), pricing: { inputPerMTokCents: 10, outputPerMTokCents: 50, cachedInputPerMTokCents: 1 } },
   { match: (m) => m.includes("haiku"), pricing: { inputPerMTokCents: 100, outputPerMTokCents: 500, cachedInputPerMTokCents: 10 } },
+  // Sonnet 5.5: mesmo preço de entrada/saída do Sonnet 5, mas a leitura de cache custa metade (0,05x da entrada).
+  { match: (m) => m.includes("sonnet-5-5"), pricing: { inputPerMTokCents: 200, outputPerMTokCents: 1000, cachedInputPerMTokCents: 10 } },
   { match: (m) => m === "claude-sonnet-5", pricing: { inputPerMTokCents: 200, outputPerMTokCents: 1000, cachedInputPerMTokCents: 20 } },
   { match: (m) => m.includes("sonnet"), pricing: { inputPerMTokCents: 300, outputPerMTokCents: 1500, cachedInputPerMTokCents: 30 } },
   { match: (m) => m.includes("opus"), pricing: { inputPerMTokCents: 1500, outputPerMTokCents: 7500, cachedInputPerMTokCents: 150 } },

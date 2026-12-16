@@ -59,7 +59,7 @@ export const env = {
     apiKey: process.env.ANTHROPIC_API_KEY ?? "",
     // Configurável por env var pra trocar de modelo sem deploy de código.
     modelHaiku: process.env.ANTHROPIC_MODEL_HAIKU ?? "claude-haiku-5-5",
-    modelSonnet: process.env.ANTHROPIC_MODEL_SONNET ?? "claude-sonnet-5",
+    modelSonnet: process.env.ANTHROPIC_MODEL_SONNET ?? "claude-sonnet-5-5",
     // Modelo FIXO pra decidir o pedido na conversa do bot. Vazio = automático: Sonnet só nas mensagens que
     // mexem no carrinho e Haiku no resto (ver pickExecutorModel), com o Sonnet refazendo o turno se o Haiku
     // responder sem chamar ferramenta. O Sonnet custa ≈20x o Haiku por token.

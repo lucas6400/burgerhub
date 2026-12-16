@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ExternalLink, Users } from "lucide-react";
 import { api } from "../lib/api";
+import { pollWhileVisible } from "../lib/poll";
 import { formatPhoneDisplay, ORDER_STATUS_LABELS, timeAgo } from "../lib/format";
 import { Badge, Card, EmptyState, PageHeader, Skeleton } from "../components/ui";
 
@@ -59,9 +60,7 @@ export function LeadsPage() {
   }, [hours]);
 
   useEffect(() => {
-    load();
-    const t = setInterval(load, 20_000);
-    return () => clearInterval(t);
+    return pollWhileVisible(load, 20_000);
   }, [load]);
 
   const counts = new Map<Stage, number>();

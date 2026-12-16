@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ExternalLink, ShieldCheck } from "lucide-react";
 import { api } from "../lib/api";
+import { pollWhileVisible } from "../lib/poll";
 import { formatPhoneDisplay, timeAgo } from "../lib/format";
 import { Badge, Card, EmptyState, PageHeader, Skeleton } from "../components/ui";
 
@@ -50,9 +51,7 @@ export function BotReviewPage() {
   }, [hours]);
 
   useEffect(() => {
-    load();
-    const t = setInterval(load, 30_000);
-    return () => clearInterval(t);
+    return pollWhileVisible(load, 30_000);
   }, [load]);
 
   const visible = (items ?? []).filter((i) => filter === "ALL" || i.flags.some((f) => f.key === filter));

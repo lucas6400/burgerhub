@@ -6,6 +6,7 @@ import { requireAuth, tenantOf } from "../../middlewares/auth.js";
 import { computeLeads } from "./leads.service.js";
 import { computeReview } from "./review.service.js";
 import { computeOrigins } from "./origins.service.js";
+import { countUnread, listConversations } from "./list.service.js";
 
 export const conversationsRoutes = Router();
 conversationsRoutes.use(requireAuth);
@@ -37,35 +38,19 @@ conversationsRoutes.get(
   }),
 );
 
+/** Total de não lidas pro aviso do menu. Fica antes de "/:phone" pra não ser lido como um telefone. */
+conversationsRoutes.get(
+  "/unread-count",
+  h(async (req, res) => {
+    res.json({ unreadCount: await countUnread(tenantOf(req)) });
+  }),
+);
+
 /** Lista as conversas do tenant, uma por telefone, ordenadas pela mensagem mais recente. */
 conversationsRoutes.get(
   "/",
   h(async (req, res) => {
-    const tenantId = tenantOf(req);
-
-    const lastMessages = await prisma.whatsAppMessage.findMany({
-      where: { tenantId },
-      orderBy: { createdAt: "desc" },
-      distinct: ["phone"],
-      include: { customer: { select: { id: true, name: true, phone: true, tier: true } } },
-      take: 200,
-    });
-
-    const unreadCounts = await prisma.whatsAppMessage.groupBy({
-      by: ["phone"],
-      where: { tenantId, direction: "IN", readAt: null },
-      _count: { _all: true },
-    });
-    const unreadByPhone = new Map(unreadCounts.map((u) => [u.phone, u._count._all]));
-
-    res.json(
-      lastMessages.map((m) => ({
-        phone: m.phone,
-        customer: m.customer,
-        lastMessage: { body: m.body, direction: m.direction, senderType: m.senderType, createdAt: m.createdAt },
-        unreadCount: unreadByPhone.get(m.phone) ?? 0,
-      })),
-    );
+    res.json(await listConversations(tenantOf(req)));
   }),
 );
 
@@ -86,14 +71,15 @@ conversationsRoutes.get(
       }),
       prisma.whatsAppMessage.findMany({
         where: { tenantId, phone },
-        orderBy: { createdAt: "asc" },
+        // As 200 MAIS RECENTES (com "asc" vinham as mais antigas e as novas sumiam); a tela recebe em ordem cronológica.
+        orderBy: { createdAt: "desc" },
         take: 200,
       }),
       prisma.chatSession.findUnique({ where: { tenantId_phone: { tenantId, phone } } }),
     ]);
 
     const botPaused = !!session?.botPausedUntil && session.botPausedUntil > new Date();
-    res.json({ phone, customer, messages, botPaused });
+    res.json({ phone, customer, messages: [...messages].reverse(), botPaused });
   }),
 );
 
