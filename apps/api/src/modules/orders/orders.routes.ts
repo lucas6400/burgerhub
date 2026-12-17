@@ -75,6 +75,23 @@ ordersRoutes.get(
   }),
 );
 
+/**
+ * "Impressão digital" dos pedidos da loja (quantos há em cada situação + o mais recente). A tela de Pedidos consulta
+ * isto a cada poucos segundos e só baixa a lista completa (centenas de KB) quando a assinatura muda.
+ */
+ordersRoutes.get(
+  "/pulse",
+  h(async (req, res) => {
+    const tenantId = tenantOf(req);
+    const [groups, latest] = await Promise.all([
+      prisma.order.groupBy({ by: ["status", "paymentStatus", "paymentMethod"], where: { tenantId }, _count: { _all: true } }),
+      prisma.order.aggregate({ where: { tenantId }, _max: { createdAt: true } }),
+    ]);
+    const parts = groups.map((g) => `${g.status}:${g.paymentStatus}:${g.paymentMethod ?? "-"}=${g._count._all}`).sort();
+    res.json({ signature: `${latest._max.createdAt?.getTime() ?? 0}|${parts.join(",")}` });
+  }),
+);
+
 ordersRoutes.get(
   "/:id",
   h(async (req, res) => {

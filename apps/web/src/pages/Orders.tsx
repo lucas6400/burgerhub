@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Bike, DollarSign, MessageCircle, Printer, Search, ShoppingBag } from "lucide-react";
 import { api } from "../lib/api";
+import { pollWhileVisible } from "../lib/poll";
 import { DispatchRouteModal } from "../components/DispatchRouteModal";
 import { printOrderByHand } from "../lib/print";
 import { useAuth } from "../stores/auth";
@@ -29,6 +30,10 @@ import type { Order } from "../types";
 
 /** Entregas que ainda podem sair com o entregador (já dá pra montar a rota enquanto o último lanche fica pronto). */
 const ROUTABLE_STATUSES = ["NEW", "PREPARING", "FINISHING", "READY", "OUT_FOR_DELIVERY"];
+/** De quanto em quanto tempo a tela confere se há pedido novo. */
+const ORDERS_POLL_MS = 8_000;
+/** Mesmo sem mudança na assinatura, recarrega a lista de tempos em tempos (ex.: pedido agendado que chegou na hora). */
+const FULL_REFRESH_MS = 60_000;
 
 /** Próxima etapa do pedido pra quem trabalha sem a tela de Cozinha (KDS): tudo pelo celular. */
 function nextStepFor(order: Order): { to: string; label: string } | null {
@@ -118,14 +123,42 @@ export function OrdersPage() {
     }
   }
 
+  // Pedido novo (ou mudança de situação feita em outra tela) aparece sozinho: a cada poucos segundos, com a aba
+  // visível, pergunta só a "assinatura" dos pedidos e baixa a lista completa apenas quando ela muda.
   useEffect(() => {
+    let cancelled = false;
+    let lastSignature = "";
+    let lastFullLoadAt = 0;
+    let stopPolling: (() => void) | undefined;
     const params = new URLSearchParams();
     if (statusFilter) params.set("status", statusFilter);
     if (search) params.set("search", search);
+
+    async function refresh() {
+      try {
+        const { signature } = await api.get<{ signature: string }>("/orders/pulse");
+        const stale = Date.now() - lastFullLoadAt > FULL_REFRESH_MS;
+        if (signature === lastSignature && !stale) return;
+        const data = await api.get<Order[]>(`/orders?${params}`);
+        if (cancelled) return;
+        lastSignature = signature;
+        lastFullLoadAt = Date.now();
+        setOrders(data);
+        // Com um pedido aberto no modal, mostra a versão mais nova dele.
+        setSelected((cur) => (cur ? (data.find((o) => o.id === cur.id) ?? cur) : cur));
+      } catch (err) {
+        console.error(err);
+      }
+    }
+
     const t = setTimeout(() => {
-      api.get<Order[]>(`/orders?${params}`).then(setOrders).catch(console.error);
-    }, 300);
-    return () => clearTimeout(t);
+      stopPolling = pollWhileVisible(() => void refresh(), ORDERS_POLL_MS);
+    }, 300); // filtro/busca novos esperam o fim da digitação
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+      stopPolling?.();
+    };
   }, [statusFilter, search]);
 
   return (
